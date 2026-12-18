@@ -1,0 +1,15 @@
+# Runtime / User local backups & logs (never commit personal VIN/ECU dumps)
+backups/
+logs/
+temp/
+*.log
+
+# Compiler & temporary artifacts
+*.pdb
+*.obj
+*.res
+*.ilk
+__pycache__/
+*.pyc
+.service_reference_work/
+temp_cdp_profile/
