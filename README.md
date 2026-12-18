@@ -167,7 +167,7 @@ flowchart TD
 
 1. Install your Windows **32-bit SAE J2534 PassThru** driver—for **100% guaranteed HS-CAN + MS-CAN compatibility**, use **[Teensy 4.0 Dual-CAN J2534](https://github.com/AyemKaan/teensy4-dual-can-j2534)**—and connect the adapter between PC USB and the vehicle OBD-II port.
 2. Switch ignition to **Position II** (engine OFF; maintain steady battery voltage `>= 12.2V` when performing ECU operations).
-3. Double-click **`BASLAT.bat`** (or run `volvo_diag_server.exe`) and open **`http://127.0.0.1:8090`** in any modern browser.
+3. Double-click **`volvo_diag_server.exe`** and open **`http://127.0.0.1:8090`** in any modern browser.
 4. Select your J2534 device in the top toolbar and click **Connect** → **Auto Detect**.
 
 ---
