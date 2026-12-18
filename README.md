@@ -1,8 +1,8 @@
-# Volvo OBD Professional (`v2.28.01-BETA`)
+# Volvo PassThru CEM (`v2.28.01-BETA`)
 
 <div align="center">
 
-![Volvo OBD Professional Dashboard](docs/screenshots/dashboard.png)
+![Volvo PassThru CEM Dashboard](docs/screenshots/dashboard.png)
 
 ### Native Windows SAE J2534 Diagnostic, Live Telemetry, Factory CEM CarConfig & ECU Backup Suite
 **Lead Systems Engineer:** [Ayem Kaan Yildirim — Automotive Systems & Energy Storage Engineer](https://kaanyildirim.com/)  
@@ -20,7 +20,7 @@
 
 ## 1. Executive Overview & System Architecture
 
-**Volvo OBD Professional** is a standalone native C++ diagnostic, telemetry, factory configuration, and ECU memory backup suite paired with a built-in **6-tab** browser dashboard (`http://127.0.0.1:8090`). Rather than relying on heavy database or virtualized enterprise stacks (SQL Server, IIS, or Java), a single self-contained Windows executable (`volvo_diag_server.exe`) directly arbitrates Windows **32-bit SAE J2534 PassThru** drivers, manages simultaneous **High-Speed CAN** and **Medium-Speed CAN** channels, enforces hardware write interlocks, and serves the built-in 6-tab web dashboard.
+**Volvo PassThru CEM** is a standalone native C++ diagnostic, telemetry, factory configuration, and ECU memory backup suite paired with a built-in **6-tab** browser dashboard (`http://127.0.0.1:8090`). Rather than relying on heavy database or virtualized enterprise stacks (SQL Server, IIS, or Java), a single self-contained Windows executable (`volvo_diag_server.exe`) directly arbitrates Windows **32-bit SAE J2534 PassThru** drivers, manages simultaneous **High-Speed CAN** and **Medium-Speed CAN** channels, enforces hardware write interlocks, and serves the built-in 6-tab web dashboard.
 
 ### End-to-End Hardware & Software Data Flow
 
