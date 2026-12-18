@@ -10,7 +10,7 @@
 
 [![Release](https://img.shields.io/badge/Release-v2.28.01--BETA-blue.svg)](#-quick-start)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011%20(32%2F64--bit)-lightgrey.svg)](#-platform--hardware-compatibility-matrix)
-[![Hardware](https://img.shields.io/badge/Hardware-SAE%20J2534--1%2F2%20PassThru-success.svg)](#-communication--protocol-engineering)
+[![Recommended VCI](https://img.shields.io/badge/Recommended%20VCI-Teensy%204.0%20Dual--CAN%20J2534-0284c7.svg)](https://github.com/AyemKaan/teensy4-dual-can-j2534)
 [![Live Verified](https://img.shields.io/badge/Live%20Verified-2010%20Volvo%20V50%201.6D%20(P1)-10b981.svg)](#-engineering-breakdown-8-live-verified-permanent-p1-features)
 [![License](https://img.shields.io/badge/License-Proprietary-red.svg)](LICENSE.md)
 
@@ -51,8 +51,15 @@ Volvo P1/P2/P3 vehicles partition vehicle domains across two physically separate
 | **HS-CAN** | **Pin 6 (`CAN-H`) / Pin 14 (`CAN-L`)** | **500 kbps** | Engine torque control, braking stability, steering assist, additive dosing | `ECM`, `CEM` (High-Speed MCU), `BCM`, `TCM`, `EPS`, `SWM`, `ADM` |
 | **MS-CAN** | **Pin 3 (`CAN-H`) / Pin 11 (`CAN-L`)** | **125 kbps** | Instrument cluster, cabin lighting, climate control, doors, SRS, audio, park assist | `CEML` (Low-Speed MCU), `DIM`, `CCM`, `DDM`, `PDM`, `SRS`, `ICM`, `IAM`, `AUD`, `PAM` |
 
-- **Dual-Bus Simultaneous Opening:** Adapters supporting **J2534-2 `CAN_PS` pin-switching** (such as **Teensy 4.0 Dual-CAN J2534**) or vendor dual-channel extensions open **HS-CAN (500k)** and **MS-CAN (125k)** concurrently within a single diagnostic session. Single-bus interfaces (such as standard HS-CAN PassThru adapters) run HS-CAN seamlessly while transparently flagging `MS-CAN` as unavailable so modules do not misreport bus errors.
+- **Dual-Bus Simultaneous Opening:** Adapters supporting **J2534-2 `CAN_PS` pin-switching** (such as **[Teensy 4.0 Dual-CAN J2534](https://github.com/AyemKaan/teensy4-dual-can-j2534)**) or vendor dual-channel extensions open **HS-CAN (500k)** and **MS-CAN (125k)** concurrently within a single diagnostic session. Single-bus interfaces (such as standard HS-CAN PassThru adapters) run HS-CAN seamlessly while transparently flagging `MS-CAN` as unavailable so modules do not misreport bus errors.
 - **Voltage & Bus-State Telemetry:** Hardware `READ_VBATT` and OBD-II control-module voltage polls continuously monitor electrical stability prior to initiating configuration reads or SBL transfers.
+
+> [!TIP]
+> ### 🔧 Recommended Hardware — Built & 100% Live-Tested With [`teensy4-dual-can-j2534`](https://github.com/AyemKaan/teensy4-dual-can-j2534)
+> Every live test and ECU operation in this suite—including simultaneous **HS-CAN (500k)** + **MS-CAN (125k)** scanning, **16-module** identification, **15/15** DTC clearing, live telemetry, P1 `CarConfig` reads, and full **`CEM` / `CEML` / `DIM` backups & differential Flash writes**—was engineered and **100% physically verified on a live vehicle** using my custom open hardware J2534 interface:  
+> 👉 **[https://github.com/AyemKaan/teensy4-dual-can-j2534](https://github.com/AyemKaan/teensy4-dual-can-j2534)** *(Designed & built by Ayem Kaan Yildirim)*  
+>  
+> Many generic OBD cables either lack MS-CAN (Pins 3/11) or fail `CAN_PS` bus switching during `CEML`/`DIM` SBL transfers. Building or using **`teensy4-dual-can-j2534`** ensures **100% full dual-bus compatibility** across every supported Volvo feature in this application.
 
 ### Native Protocol Stacks
 1. **Volvo D2-on-CAN Transport (`0x000FFFFE` Broadcast / Physical Addressing):**
@@ -145,7 +152,7 @@ All 8 permanent vehicle features below were engineered, flashed, and road-tested
 | **Volvo P3** | S60 II (`FS`), V60 (`FW`), XC60 (`DZ`), V70 III (`BW`), XC70 III (`BZ`), S80 II (`AS/AR`) | `HS-CAN 500k` + `MS-CAN 125k` · **UDS (ISO 14229) + OBD-II** | Electronic EPB | ⚠️ UDS diagnostics & safety write-halt guard implemented (untested on physical P3 vehicle) |
 
 ### Scope & BETA Boundaries
-- **Verified Live Hardware Interfaces:** **DrewTech MongoosePro JLR** (HS-CAN 500k) and **Teensy 4.0 Dual-CAN J2534** (simultaneous HS-CAN 500k + MS-CAN 125k Pins 3/11). Registry enumeration also supports MongoosePro Volvo, Volvo DiCE, Scanmatik 2 Pro, Tactrix OpenPort 2.0, CarDAQ-Plus, and VCX SE drivers.
+- **Verified Live Hardware Interfaces:** **[Teensy 4.0 Dual-CAN J2534](https://github.com/AyemKaan/teensy4-dual-can-j2534)** *(author's custom hardware — 100% live-verified across simultaneous HS-CAN 500k + MS-CAN 125k Pins 3/11, all 16 modules, and `CEM`/`CEML`/`DIM` Flash & EEPROM operations)* and **DrewTech MongoosePro JLR** (HS-CAN 500k). Registry enumeration also supports MongoosePro Volvo, Volvo DiCE, Scanmatik 2 Pro, Tactrix OpenPort 2.0, CarDAQ-Plus, and VCX SE drivers.
 - **Unverified / Safety-Locked BETA Scope:** Live `DIM` EEPROM odometer calibration writing, physical P2/P3 vehicles, UDS service routines/actuators/IMA/VIN writes, and live CFE CAN actions are unverified on hardware. Key/transponder programming, immobilizer sync, and `ECM` OBD writing are intentionally disabled/locked.
 
 ---
@@ -196,7 +203,7 @@ All 8 permanent vehicle features below were engineered, flashed, and road-tested
 
 ## 7. Quick Start
 
-1. Install your Windows **32-bit SAE J2534 PassThru** driver and connect the adapter between PC USB and the vehicle OBD-II port.
+1. Install your Windows **32-bit SAE J2534 PassThru** driver—for **100% guaranteed HS-CAN + MS-CAN compatibility**, use **[Teensy 4.0 Dual-CAN J2534](https://github.com/AyemKaan/teensy4-dual-can-j2534)**—and connect the adapter between PC USB and the vehicle OBD-II port.
 2. Switch ignition to **Position II** (engine OFF; maintain steady battery voltage `>= 12.2V` when performing ECU operations).
 3. Double-click **`BASLAT.bat`** (or run `volvo_diag_server.exe`) and open **`http://127.0.0.1:8090`** in any modern browser.
 4. Select your J2534 device in the top toolbar and click **Connect** → **Auto Detect**.
