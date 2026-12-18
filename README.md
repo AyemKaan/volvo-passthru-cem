@@ -20,13 +20,13 @@
 
 ## 1. Executive Overview & System Architecture
 
-**Volvo OBD Professional** is a standalone native C++ diagnostic, telemetry, factory configuration, and ECU memory backup suite paired with a local **6-tab** browser dashboard (`http://127.0.0.1:8090`). Rather than relying on heavy database or virtualized enterprise stacks (SQL Server, IIS, or Java), a single compiled local server (`volvo_diag_server.exe`) directly arbitrates Windows **32-bit SAE J2534 PassThru** drivers, manages simultaneous **High-Speed CAN** and **Medium-Speed CAN** channels, enforces hardware write interlocks, and serves the web interface (`index.html`).
+**Volvo OBD Professional** is a standalone native C++ diagnostic, telemetry, factory configuration, and ECU memory backup suite paired with a built-in **6-tab** browser dashboard (`http://127.0.0.1:8090`). Rather than relying on heavy database or virtualized enterprise stacks (SQL Server, IIS, or Java), a single self-contained Windows executable (`volvo_diag_server.exe`) directly arbitrates Windows **32-bit SAE J2534 PassThru** drivers, manages simultaneous **High-Speed CAN** and **Medium-Speed CAN** channels, enforces hardware write interlocks, and serves the built-in 6-tab web dashboard.
 
 ### End-to-End Hardware & Software Data Flow
 
 ```mermaid
 flowchart LR
-    UI["6-Tab Web Dashboard<br/>(index.html · TR / EN)"] <-->|"Localhost HTTP / JSON<br/>127.0.0.1:8090"| SRV["Native C++ Engine<br/>(volvo_diag_server.exe)"]
+    UI["6-Tab Web Dashboard<br/>(Localhost UI · TR / EN)"] <-->|"Localhost HTTP / JSON<br/>127.0.0.1:8090"| SRV["Native C++ Engine<br/>(volvo_diag_server.exe)"]
     SRV <-->|"Windows Registry Discovery<br/>32-bit SAE J2534 API"| VCI["J2534 PassThru Interface<br/>(Teensy 4.0 Dual-CAN / MongoosePro JLR)"]
     VCI <-->|"Pins 6 & 14 · 500 kbps<br/>29-bit & 11-bit CAN"| HS["HS-CAN Bus<br/>(Powertrain & Chassis)"]
     VCI <-->|"Pins 3 & 11 · 125 kbps<br/>29-bit & 11-bit CAN"| MS["MS-CAN Bus<br/>(Body, Cluster & Cabin)"]
