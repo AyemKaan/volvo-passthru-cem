@@ -133,7 +133,7 @@ flowchart TD
 
 ## 5. User Interface Walkthrough (`6` Tabs · `1920×1080`)
 
-*All captures below show the live desktop UI offline without a connected vehicle (Tab 4 is the raw terminal & ECU ID view, and Tab 6 is the ECU Memory Backup & Hex/Diff Workbench).*
+*All captures below show the English 6-tab desktop UI populated with simulated `2010 Volvo V50 1.6D` (`P1`) dual-bus telemetry, DTC scan, and `CarConfig` data over `Teensy 4.0 Dual-CAN J2534` (synthetic sample VIN; Tab 4 is the raw terminal & ECU ID view, and Tab 6 is the ECU Memory Backup & Hex/Diff Workbench).*
 
 <div align="center">
 
