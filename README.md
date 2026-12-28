@@ -1,4 +1,4 @@
-# Volvo PassThru CEM (`v2.28.01-BETA`)
+# Volvo PassThru CEM (`v2.29.00`)
 
 <div align="center">
 
@@ -8,11 +8,11 @@
 **Lead Systems Engineer:** [Ayem Kaan Yildirim — Automotive Systems & Energy Storage Engineer](https://kaanyildirim.com/)  
 **Zero Enterprise Runtime Overhead (`127.0.0.1:8090`) · Dual-Bus HS-CAN + MS-CAN · Volvo D2-on-CAN & ISO-TP (UDS / OBD-II)**
 
-[![Release](https://img.shields.io/badge/Release-v2.28.01--BETA-blue.svg)](#-quick-start)
+[![Release](https://img.shields.io/badge/Release-v2.29.00-blue.svg)](#-quick-start)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011%20(32%2F64--bit)-lightgrey.svg)](#-platform--hardware-compatibility-matrix)
 [![Recommended VCI](https://img.shields.io/badge/Recommended%20VCI-Teensy%204.0%20Dual--CAN%20J2534-0284c7.svg)](https://github.com/AyemKaan/teensy4-dual-can-j2534)
 [![Live Verified](https://img.shields.io/badge/Live%20Verified-2010%20Volvo%20V50%201.6D%20(P1)-10b981.svg)](#-3-subsystem-architecture--how-it-works)
-[![License](https://img.shields.io/badge/License-Proprietary-red.svg)](LICENSE.md)
+[![License](https://img.shields.io/badge/License-GPL--3.0-green.svg)](LICENSE)
 
 </div>
 
@@ -80,7 +80,7 @@ Volvo P1/P2/P3 vehicles partition vehicle domains across two physically separate
 - **Confirmed Multi-Module DTC Clear (`15/15` Verified Live):** Dispatches clear commands across responding buses and marks individual ECUs as cleared **only** upon receiving positive acknowledgment frames.
 
 ### B. High-Speed Live Sensor Telemetry & CSV Road Logger *(Tab 2)*
-- **Deterministic Polling Loop:** Streams **10 verified ECM OBD-II PIDs** (`RPM`, Vehicle Speed, Fuel Rail Pressure, Intake Manifold Absolute Pressure / Turbo Boost, Engine Coolant Temperature, Intake Air Temperature, Ambient Air Temperature, ECU Voltage, Calculated Engine Load, and Throttle Position) with direct engineering-unit scaling.
+- **Deterministic Polling Loop:** Streams verified ECM OBD-II PIDs (`RPM`, Vehicle Speed, Fuel Rail Pressure, Intake Manifold Absolute Pressure / Turbo Boost, **MAF Air Flow**, **Accelerator Pedal Position (`APP`)**, Engine Coolant Temperature, Intake Air Temperature, Ambient Air Temperature, ECU Voltage, Calculated Engine Load, and Throttle Position) with direct engineering-unit scaling, OBD mode caching, and **Fast Tuning Log** mode for high-rate CSV logging.
 - **Zero Synthetic Interpolation:** Extended catalog DIDs not verified on the connected hardware return `null` (`--`) instead of fabricated estimates. Timestamped session snapshots export cleanly to `.csv`.
 
 ### C. Service Documentation Browser vs Executable Routines *(Tab 3)*
@@ -163,16 +163,39 @@ flowchart TD
 
 ---
 
-## 6. Quick Start
+## 6. Open Source vs Prebuilt Release
 
-1. Install your Windows **32-bit SAE J2534 PassThru** driver—for **100% guaranteed HS-CAN + MS-CAN compatibility**, use **[Teensy 4.0 Dual-CAN J2534](https://github.com/AyemKaan/teensy4-dual-can-j2534)**—and connect the adapter between PC USB and the vehicle OBD-II port.
-2. Switch ignition to **Position II** (engine OFF; maintain steady battery voltage `>= 12.2V` when performing ECU operations).
-3. Double-click **`volvo_diag_server.exe`** and open **`http://127.0.0.1:8090`** in any modern browser.
-4. Select your J2534 device in the top toolbar and click **Connect** → **Auto Detect**.
+This repository is licensed under **GNU GPL v3.0** ([LICENSE](LICENSE)) and publishes the **unencrypted source code** for the core suite:
+
+| Component | Included in Git Source | Included in [GitHub Release ZIP](https://github.com/AyemKaan/volvo-passthru-cem/releases/tag/v2.29.00) |
+| :--- | :---: | :---: |
+| **Tabs 1–5 C++ Engine** (`volvo_diag_server.cpp`: J2534 Dual-Bus, D2/ISO-TP/UDS, DTC lookup, Live Telemetry & CSV, Service Reference, ECU ID/Terminal, Factory CEM `CarConfig` read & dry-run) | ✅ Open Source (GPL-3.0) | ✅ |
+| **Unencrypted 6-Tab Web UI** (`index.html`, no obfuscation) | ✅ Open Source (GPL-3.0) | ✅ |
+| **Tab 6 Offline Image Workbench** (Hex/ASCII viewer, backup diff, image import, P1/EDC16 checksum validator) | ✅ Open Source (GPL-3.0) | ✅ |
+| **Tab 6 Live RAM-SBL ECU Read/Write Engine & SBL Payloads** (`CEM 0x50` / `CEML 0x40` / `DIM 0x51` / `ECM 0x11`) | ❌ Excluded from source | ✅ Prebuilt `volvo_diag_server.exe` |
+
+### Build From Source (Tabs 1–5 Open-Source Core)
+Requires **Visual Studio 2022 Build Tools** (or Community/Pro/Enterprise) with the C++ x86 desktop workload:
+```bat
+build_server.bat
+volvo_diag_server.exe --selftest
+```
+Run `volvo_diag_server.exe` with `index.html` in the same folder. Live RAM-SBL requests on source-built binaries cleanly return `PROPRIETARY_SBL_MODULE`.
 
 ---
 
-## 7. Engineering Credits & License
+## 7. Quick Start
+
+1. Download **`Volvo_PassThru_CEM_v2.29.00.zip`** from **[Releases](https://github.com/AyemKaan/volvo-passthru-cem/releases)** (full 6-tab prebuilt binary) or build Tabs 1–5 from source using `build_server.bat`.
+2. Install your Windows **32-bit SAE J2534 PassThru** driver—for **100% guaranteed HS-CAN + MS-CAN compatibility**, use **[Teensy 4.0 Dual-CAN J2534](https://github.com/AyemKaan/teensy4-dual-can-j2534)**—and connect the adapter between PC USB and the vehicle OBD-II port.
+3. Switch ignition to **Position II** (engine OFF; maintain steady battery voltage `>= 12.2V` when performing ECU operations).
+4. Launch **`volvo_diag_server.exe`** and open **`http://127.0.0.1:8090`** in any modern browser.
+5. Select your J2534 device in the top toolbar and click **Connect** → **Auto Detect**.
+
+---
+
+## 8. Engineering Credits & License
 
 - **Systems Architecture & Engineering:** [Ayem Kaan Yildirim](https://kaanyildirim.com/) (*Automotive Systems & Energy Storage Engineer*)
-- **Terms of Use:** Distributed strictly as proprietary closed-source BETA software. No redistribution, reverse engineering, or commercial extraction permitted. See [LICENSE.md](LICENSE.md).
+- **License:** Open-source components are licensed under the **GNU General Public License v3.0 (GPL-3.0)**. See [LICENSE](LICENSE).
+- **Third-Party Reference Data:** OEM service reference texts and diagnostic identifiers remain the property of their respective owners.

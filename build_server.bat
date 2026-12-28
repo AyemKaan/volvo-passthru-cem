@@ -1,0 +1,39 @@
+@echo off
+setlocal
+cd /d "%~dp0"
+
+set "VCVARS="
+for %%E in (BuildTools Community Professional Enterprise) do (
+    if exist "C:\Program Files (x86)\Microsoft Visual Studio\2022\%%E\VC\Auxiliary\Build\vcvarsall.bat" (
+        set "VCVARS=C:\Program Files (x86)\Microsoft Visual Studio\2022\%%E\VC\Auxiliary\Build\vcvarsall.bat"
+        goto :found_vs
+    )
+    if exist "C:\Program Files\Microsoft Visual Studio\2022\%%E\VC\Auxiliary\Build\vcvarsall.bat" (
+        set "VCVARS=C:\Program Files\Microsoft Visual Studio\2022\%%E\VC\Auxiliary\Build\vcvarsall.bat"
+        goto :found_vs
+    )
+)
+:found_vs
+if "%VCVARS%"=="" (
+    echo [ERROR] Visual Studio 2022 x86 build tools not found.
+    exit /b 1
+)
+
+call "%VCVARS%" x86
+if exist volvo_diag_server.pdb del /q volvo_diag_server.pdb
+rc.exe /nologo /fo app_icon.res app_icon.rc
+if %ERRORLEVEL% neq 0 (
+    echo [ERROR] Resource compilation failed.
+    exit /b %ERRORLEVEL%
+)
+cl.exe /O2 /GL /EHsc /W3 /utf-8 /bigobj /DNDEBUG /D_CRT_SECURE_NO_WARNINGS volvo_diag_server.cpp app_icon.res /link /LTCG /OPT:REF /OPT:ICF /DEBUG:NONE /OUT:volvo_diag_server.exe ws2_32.lib advapi32.lib shell32.lib
+if %ERRORLEVEL% equ 0 (
+    echo.
+    echo ====================================================
+    echo [SUCCESS] volvo_diag_server.exe built successfully!
+    echo ====================================================
+) else (
+    echo.
+    echo [ERROR] Compilation failed.
+    exit /b %ERRORLEVEL%
+)
