@@ -1,8 +1,9 @@
 // ============================================================================
-// Volvo OBD Professional · High-Performance J2534 Diagnostic Suite Core
+// Volvo PassThru CEM v2.29.00 · Open Source J2534 Diagnostic Core (Tabs 1-5)
 // Single-File Native C++ Backend Server (WinSock2 + MSVC x86)
 // Compliant with Volvo D2-on-CAN, UDS (ISO 14229/15765-2) & SAE J1979
 // Dual-Bus J2534 Engine: HS-CAN 500 kbps + MS-CAN 125 kbps (Pin 3/11) + K-Line
+// Copyright (C) 2026 Ayem Kaan Yildirim — Licensed under GNU GPL-3.0
 // ============================================================================
 
 #define WIN32_LEAN_AND_MEAN
@@ -7630,6 +7631,7 @@ int main(int argc, char* argv[]) {
     std::cout << "=================================================================\n";
     std::cout << "  Volvo PassThru CEM v2.29.00 · Open Source Core (Tabs 1-5)   \n";
     std::cout << "  Dual-Bus HS/MS-CAN (Pin 3/11) + K-Line + D2-on-CAN + ISO-TP    \n";
+    std::cout << "  License: GNU GPL-3.0 · https://github.com/AyemKaan/volvo-passthru-cem\n";
     std::cout << "=================================================================\n\n";
 
     WSADATA wsa;
