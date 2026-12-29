@@ -10,24 +10,36 @@
 setlocal
 cd /d "%~dp0"
 
+if defined VCINSTALLDIR goto :build
 set "VCVARS="
-for %%E in (BuildTools Community Professional Enterprise) do (
-    if exist "C:\Program Files (x86)\Microsoft Visual Studio\2022\%%E\VC\Auxiliary\Build\vcvarsall.bat" (
-        set "VCVARS=C:\Program Files (x86)\Microsoft Visual Studio\2022\%%E\VC\Auxiliary\Build\vcvarsall.bat"
-        goto :found_vs
+if exist "%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" (
+    pushd "%ProgramFiles(x86)%\Microsoft Visual Studio\Installer"
+    for /f "delims=" %%I in ('vswhere.exe -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath') do (
+        if exist "%%I\VC\Auxiliary\Build\vcvarsall.bat" set "VCVARS=%%I\VC\Auxiliary\Build\vcvarsall.bat"
     )
-    if exist "C:\Program Files\Microsoft Visual Studio\2022\%%E\VC\Auxiliary\Build\vcvarsall.bat" (
-        set "VCVARS=C:\Program Files\Microsoft Visual Studio\2022\%%E\VC\Auxiliary\Build\vcvarsall.bat"
-        goto :found_vs
+    popd
+)
+if not defined VCVARS (
+    for %%E in (BuildTools Community Professional Enterprise) do (
+        if exist "C:\Program Files (x86)\Microsoft Visual Studio\2022\%%E\VC\Auxiliary\Build\vcvarsall.bat" (
+            set "VCVARS=C:\Program Files (x86)\Microsoft Visual Studio\2022\%%E\VC\Auxiliary\Build\vcvarsall.bat"
+            goto :found_vs
+        )
+        if exist "C:\Program Files\Microsoft Visual Studio\2022\%%E\VC\Auxiliary\Build\vcvarsall.bat" (
+            set "VCVARS=C:\Program Files\Microsoft Visual Studio\2022\%%E\VC\Auxiliary\Build\vcvarsall.bat"
+            goto :found_vs
+        )
     )
 )
 :found_vs
-if "%VCVARS%"=="" (
-    echo [ERROR] Visual Studio 2022 x86 build tools not found.
+if not defined VCVARS (
+    echo [ERROR] Visual Studio x86 build tools not found.
     exit /b 1
 )
-
 call "%VCVARS%" x86
+if errorlevel 1 exit /b 1
+
+:build
 if exist volvo_diag_server.pdb del /q volvo_diag_server.pdb
 rc.exe /nologo /fo app_icon.res app_icon.rc
 if %ERRORLEVEL% neq 0 (
