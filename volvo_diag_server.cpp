@@ -8658,6 +8658,7 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
                 }
 
                 // 2. Volvo D2 Service 0xAF (Clear DTCs -> 0xEF Ack) on HS-CAN & MS-CAN
+                SendD2KeepAliveBurst_Locked();
                 struct D2ClearTarget { const char* name; uint8_t nodeId; bool msCan; };
                 const D2ClearTarget d2Clear[] = {
                     { "ECM", 0x7A, false }, { "ECM", 0x11, false }, { "BCM", 0x01, false },
@@ -8673,9 +8674,30 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
                 };
                 for (const auto& t : d2Clear) {
                     if (t.msCan && !g_vci.hasMsCan) continue;
-                    std::vector<uint8_t> d2rx;
-                    if ((SendReceiveD2_Locked(t.msCan, t.nodeId, { 0xAF, 0x11 }, d2rx, 160) && d2rx.size() >= 2 && d2rx[1] == 0xEF) ||
-                        (SendReceiveD2_Locked(t.msCan, t.nodeId, { 0xAF }, d2rx, 160) && d2rx.size() >= 2 && d2rx[1] == 0xEF)) {
+                    bool clearedThis = false;
+                    for (int attempt = 0; attempt < 3; attempt++) {
+                        std::vector<uint8_t> d2rx;
+                        if (SendReceiveD2_Locked(t.msCan, t.nodeId, { 0xAF, 0x11 }, d2rx, 200) &&
+                            d2rx.size() >= 2 && d2rx[1] == 0xEF) {
+                            clearedThis = true;
+                            break;
+                        }
+                        if (d2rx.size() >= 4 && d2rx[1] == 0x7F && d2rx[2] == 0xAF &&
+                            (d2rx[3] == 0x83 || d2rx[3] == 0x21) && attempt + 1 < 3) {
+                            SendD2KeepAliveBurst_Locked();
+                            std::this_thread::sleep_for(std::chrono::milliseconds(250));
+                            continue;
+                        }
+                        break;
+                    }
+                    if (!clearedThis) {
+                        std::vector<uint8_t> d2rx;
+                        if (SendReceiveD2_Locked(t.msCan, t.nodeId, { 0xAF }, d2rx, 160) &&
+                            d2rx.size() >= 2 && d2rx[1] == 0xEF) {
+                            clearedThis = true;
+                        }
+                    }
+                    if (clearedThis) {
                         ackCount++;
                         addCleared(t.name);
                     }
