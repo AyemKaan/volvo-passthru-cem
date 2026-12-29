@@ -211,9 +211,6 @@ Run `volvo_diag_server.exe` with `index.html` in the same folder.
 
 ## 7. Quick Start
 
-> [!NOTE]
-> **Windows Defender / SmartScreen False Positive Notice:** Because this is an unsigned open-source C++ executable, Windows Defender may occasionally show an ML heuristic warning (`Trojan:Win32/Wacatac.B!ml`) or SmartScreen prompt. You can verify the official **SHA-256** checksum listed on each Release, inspect the public GitHub Actions CI build artifact, or compile directly from source with `build_server.bat`.
-
 1. Download **`Volvo_PassThru_CEM_v2.30.00.zip`** from **[Releases](https://github.com/AyemKaan/volvo-passthru-cem/releases)** or build directly from source using `build_server.bat`.
 2. Install your Windows **32-bit SAE J2534 PassThru** driver—for **100% guaranteed HS-CAN + MS-CAN compatibility**, use **[Teensy 4.0 Dual-CAN J2534](https://github.com/AyemKaan/teensy4-dual-can-j2534)**—and connect the adapter between PC USB and the vehicle OBD-II port.
 3. Switch ignition to **Position II** (engine OFF; maintain steady battery voltage `>= 12.2V` when performing ECU operations).
