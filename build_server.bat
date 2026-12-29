@@ -5,6 +5,7 @@
 @rem GitHub  : https://github.com/AyemKaan/volvo-passthru-cem
 @rem Copyright (C) 2026 Ayem Kaan Yildirim - Licensed under GNU GPL-3.0
 @rem SPDX-License-Identifier: GPL-3.0-or-later
+@rem GPL-3.0 Sec. 7(b): Mandatory attribution - retain Ayem Kaan Yildirim, https://kaanyildirim.com/ & https://github.com/AyemKaan/volvo-passthru-cem in all copies, UIs & forks.
 @rem ============================================================================
 setlocal
 cd /d "%~dp0"

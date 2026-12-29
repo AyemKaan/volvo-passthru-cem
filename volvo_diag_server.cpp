@@ -10,6 +10,7 @@
 // Includes Live P1 CarConfig Sector-0 & Multi-ECU RAM-SBL Read/Write Engine
 // Copyright (C) 2026 Ayem Kaan Yildirim — Licensed under GNU GPL-3.0
 // SPDX-License-Identifier: GPL-3.0-or-later
+// GPL-3.0 Sec. 7(b): Mandatory attribution — retain Kaan Yıldırım, https://kaanyildirim.com/ & https://github.com/AyemKaan/volvo-passthru-cem in all copies, UIs & forks.
 // ============================================================================
 
 #define WIN32_LEAN_AND_MEAN
