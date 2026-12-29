@@ -1,14 +1,14 @@
-# Volvo PassThru CEM (`v2.29.00`)
+# Volvo PassThru CEM (`v2.30.00`)
 
 <div align="center">
 
 ![Volvo PassThru CEM Dashboard](docs/screenshots/dashboard.png)
 
-### Native Windows SAE J2534 Diagnostic, Live Telemetry, Factory CEM CarConfig & ECU Backup Suite
+### Full 6-Tab Open-Source (GPL-3.0) Windows SAE J2534 Diagnostic, Telemetry, Factory CEM CarConfig & Multi-ECU RAM-SBL Read/Write Suite
 **Lead Systems Engineer:** [Ayem Kaan Yildirim — Automotive Systems & Energy Storage Engineer](https://kaanyildirim.com/)  
-**Zero Enterprise Runtime Overhead (`127.0.0.1:8090`) · Dual-Bus HS-CAN + MS-CAN · Volvo D2-on-CAN & ISO-TP (UDS / OBD-II)**
+**Zero Enterprise Runtime Overhead (`127.0.0.1:8090`) · Dual-Bus HS-CAN + MS-CAN · Volvo D2-on-CAN, ISO-TP & RAM-SBL (`CEM` / `CEML` / `DIM` / `ECM`)**
 
-[![Release](https://img.shields.io/badge/Release-v2.29.00-blue.svg)](#-quick-start)
+[![Release](https://img.shields.io/badge/Release-v2.30.00-blue.svg)](#-quick-start)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011%20(32%2F64--bit)-lightgrey.svg)](#-platform--hardware-compatibility-matrix)
 [![Recommended VCI](https://img.shields.io/badge/Recommended%20VCI-Teensy%204.0%20Dual--CAN%20J2534-0284c7.svg)](https://github.com/AyemKaan/teensy4-dual-can-j2534)
 [![Live Verified](https://img.shields.io/badge/Live%20Verified-2010%20Volvo%20V50%201.6D%20(P1)-10b981.svg)](#-3-subsystem-architecture--how-it-works)
@@ -56,7 +56,7 @@ Volvo P1/P2/P3 vehicles partition vehicle domains across two physically separate
 
 > [!TIP]
 > ### 🔧 Recommended Hardware — Built & 100% Live-Tested With [`teensy4-dual-can-j2534`](https://github.com/AyemKaan/teensy4-dual-can-j2534)
-> Every live vehicle test in this project—including simultaneous **HS-CAN (500k)** + **MS-CAN (125k)** scanning, **16-module** ECU identification, **15/15** DTC clearing, live ECM telemetry, PIN-free P1 `CarConfig` reads, and full **`CEM` / `CEML` / `DIM` RAM-SBL backups**—was **100% physically tested and verified on a live `2010 Volvo V50 1.6D`** using my custom open hardware J2534 interface:  
+> Every live vehicle test in this project—including simultaneous **HS-CAN (500k)** + **MS-CAN (125k)** scanning, **16-module** ECU identification, **15/15** DTC clearing, live ECM telemetry, PIN-free P1 `CarConfig` reads, and full **`CEM` / `CEML` / `DIM` / `ECM (EDC16C34)` RAM-SBL backups & guarded differential Flash writes**—was **100% physically tested and verified on a live `2010 Volvo V50 1.6D`** using my custom open hardware J2534 interface:  
 > 👉 **[https://github.com/AyemKaan/teensy4-dual-can-j2534](https://github.com/AyemKaan/teensy4-dual-can-j2534)** *(Designed & built by Ayem Kaan Yildirim)*  
 >  
 > Generic single-bus OBD cables cannot reach MS-CAN (Pins 3/11) or handle dual-bus `CAN_PS` arbitration during `CEML`/`DIM` operations. Building or using **`teensy4-dual-can-j2534`** ensures **100% full dual-bus compatibility** across every supported Volvo feature in this suite.
@@ -90,11 +90,11 @@ Volvo P1/P2/P3 vehicles partition vehicle domains across two physically separate
 Focuses strictly on **factory Volvo vehicle configuration (`CarConfig`)**—enabling, inspecting, or toggling native OEM comfort and vehicle options already engineered into the factory CEM firmware rather than third-party custom code patches:
 
 - **PIN-Free Live P1 Inspection:** Reads the complete `142`-byte P1 `CarConfig` map and `247`-byte `VehicleInfo` identity directly over D2-on-CAN without requiring a security PIN, or inspects local backups offline.
-- **68 Cataloged Vehicle Options & 21 Bidirectional Factory Presets:** Covers factory hidden/configurable options such as **Cruise Control**, **Speed Warning / Speed Limiter**, **DRL (Daytime Running Lights)**, **Front Fog Lights**, **Puddle Lights**, **Auto Door Lock**, **Two-Step Unlock**, **Alarm**, **Rain Sensor**, **Rear Park Assist (`PAM`)**, **TPMS**, **Power Folding Mirrors**, **Seatbelt Chime**, **Trip Computer**, **Headlamp Type & Washers**, **Trailer Module**, **Subwoofer**, and **Global Sunroof Control**.
+- **68 Cataloged Vehicle Options & 21 Bidirectional Factory Presets:** Covers factory hidden/configurable options including all **6 documented OEM `JC` automatic headlight modes (`Byte 35`: `0x01 ZERO/DIP`, `0x02 STDLIGHT`, `0x03 ALL/DIP`, `0x04 DRL 0P`, `0x05 DRL A`, `0x06 DRL DA` — cross-verified with [Geci79/VCC](https://github.com/Geci79/VCC))**, **Cruise Control**, **Speed Warning / Speed Limiter**, **Front Fog Lights**, **Puddle Lights**, **Auto Door Lock**, **Two-Step Unlock**, **Alarm**, **Rain Sensor**, **Rear Park Assist (`PAM`)**, **TPMS**, **Power Folding Mirrors**, **Seatbelt Chime**, **Trip Computer**, **Headlamp Type & Washers**, **Trailer Module**, **Subwoofer**, and **Global Sunroof Control**.
 - **Structural Integrity & Safety Locks:**
-  - Automatically computes and validates the configuration checksum on every load and preview.
+  - Automatically computes and validates the configuration checksum (`Byte 1` additive checksum) on every load and preview.
   - Protects **15 critical powertrain/chassis hardware bytes** (car type, doors, gearbox, tyre circumference, brake spec, cluster calibration, LHD/RHD, fuel type, engine code, RF frequency, power management, tank volume, EPS type, DPF/ADM) behind an explicit **Critical HW Lock** to prevent accidental cluster mismatch warnings.
-- **Dry-Run & Safety Boundaries:** Computes exact byte diffs and verifies `VehicleInfo`/padding isolation before any P1 Sector-0 write attempt (P3 `0x2E F1 A0` writes halt safely before commit because P3 byte offsets are unverified).
+- **Full Open-Source P1 Sector-0 Writer & Dry-Run Guard:** Computes exact byte diffs, verifies `VehicleInfo`/padding isolation, saves a mandatory pre-erase snapshot of Sector 0 (`0x03C000..0x03C3FF`), unlocks `CEM 0x50` via PIN-authenticated RAM-SBL, programs Sector 0 with full readback verification (P3 `0x2E F1 A0` writes remain halted safely because P3 byte offsets are unverified).
 
 ### E. RAM-Resident Secondary Bootloader (`SBL`) & Guarded ECU Backup / Diff Engine *(Tab 6)*
 Safely reading and verifying internal Flash/EEPROM memory on Volvo P1 modules requires uploading a verified RAM-resident Secondary Bootloader (`SBL`) into microcontroller SRAM without disturbing existing vehicle identity:
@@ -110,9 +110,9 @@ flowchart TD
     S7 --> S8["8. ECU Reset & Mandatory Key-Off / Key-Remove (5s) Re-Sync Cycle"]
 ```
 
-- **Live-Verified Multi-ECU Backups:** Full readback backups of **`CEM 0x50`** (`4 KB` EEPROM + `256 KB` Flash), **`CEML 0x40`** (`4 KB` EEPROM + `256 KB` Flash), and **`DIM 0x51`** (`2 KB` EEPROM verified `95.21%` identical against UPA-USB + `256 KB` Flash) run cleanly over Dual-CAN.
-- **External Image Import, Backup Diff & Hex/ASCII Viewer:** Imports `.bin`, `.eep`, `.fls`, `.dat`, `.ori`, `.mod`, Intel `.hex`, and Motorola `.s19`/`.srec` files, compares any image against local backups byte-by-byte / sector-by-sector, and protects bootloader/vector tails and Flash security bytes automatically.
-- **Engine `ECM` Protection:** Powertrain Flash/calibration files can be inspected and verified offline; direct `ECM` OBD writing remains intentionally locked (`READ_ONLY_ECU`).
+- **Live-Verified Multi-ECU Backups & Differential Flash Writes (`CEM`, `CEML`, `DIM`, `ECM`):** Full readback backups and guarded `Diff-Only` sector writes are open-sourced and live-verified on a physical `2010 Volvo V50 1.6D (P1)` across all 4 ECUs (`CEM 0x50`, `CEML 0x40`, `DIM 0x51`, and Bosch `EDC16C34` `ECM 0x11 / 0x7A`).
+- **External Image Import, Backup Diff & Hex/ASCII Viewer:** Imports `.bin`, `.eep`, `.fls`, `.dat`, `.ori`, `.mod`, Intel `.hex`, and Motorola `.s19`/`.srec` files, compares any image against local backups byte-by-byte / sector-by-sector, normalizes `4,096 B` UPA-USB DIM dumps safely to `2,048 B`, and enforces `FSEC=0xFE`, bootloader/vector tail, `SCL`, and `BOOT+CBOOT` locks automatically.
+- **Zero Bundled Vehicle Data:** This repository ships **no** personal VINs, CEM PINs, vehicle firmware dumps, or backup files—only clean source code, embedded RAM-SBL Intel HEX loaders, and synthetic self-tests.
 
 ---
 
@@ -121,13 +121,24 @@ flowchart TD
 ### Vehicle Platform Support (`DecodeVolvoVinInfo`)
 | Platform | Supported Models | CAN Buses & Protocols | Architecture | Live Verification Status |
 | :--- | :--- | :---: | :--- | :--- |
-| **Volvo P1 / Global C** | **V50 (`MW`), S40 II (`MS`), C30 (`MK`), C70 II (`MC`), V40 II (`MV`)** | `HS-CAN 500k` + `MS-CAN 125k` · **D2 + OBD-II + UDS** | Mechanical Handbrake | ✅ **Live Verified on `2010 V50 1.6D`** (`Dual-Bus`, `16` IDs, `15/15` DTC Clear, `10` PIDs, PIN-free P1 `CarConfig`, and `CEM`/`CEML`/`DIM` SBL Backups & Read/Write Pipeline) |
+| **Volvo P1 / Global C** | **V50 (`MW`), S40 II (`MS`), C30 (`MK`), C70 II (`MC`), V40 II (`MV`)** | `HS-CAN 500k` + `MS-CAN 125k` · **D2 + OBD-II + UDS + RAM-SBL** | Mechanical Handbrake | ✅ **Live Verified on `2010 V50 1.6D`** (`Dual-Bus`, `16` IDs, `15/15` DTC Clear, `~50 ms` Live ECM Telemetry, PIN-free P1 `CarConfig`, and `CEM`/`CEML`/`DIM`/`ECM` RAM-SBL Backups & Differential Flash Writes) |
 | **Volvo P2** | S60 I (`RS`), V70 II (`SW`), XC70 II (`SZ`), S80 I (`TS`), XC90 I (`CM/CZ/CN/CT`) | `HS-CAN 500k` + `MS-CAN 125k` + K-Line · **D2 + OBD-II** | Drum-in-Hat Cable | ⚠️ Protocol engine implemented (untested on physical P2 vehicle) |
 | **Volvo P3** | S60 II (`FS`), V60 (`FW`), XC60 (`DZ`), V70 III (`BW`), XC70 III (`BZ`), S80 II (`AS/AR`) | `HS-CAN 500k` + `MS-CAN 125k` · **UDS (ISO 14229) + OBD-II** | Electronic EPB | ⚠️ UDS diagnostics & safety write-halt guard implemented (untested on physical P3 vehicle) |
 
+### Live Physical Vehicle Verification Matrix (`2010 Volvo V50 1.6D · P1`)
+*All tests below were executed physically on-car over **[Teensy 4.0 Dual-CAN J2534](https://github.com/AyemKaan/teensy4-dual-can-j2534)** (no personal backups, VINs, or PINs are included in this repo):*
+
+| Subsystem / ECU | MCU / Flash & Bus | SBL Base / Config | Live-Verified Operations & Safety Interlocks |
+| :--- | :--- | :--- | :--- |
+| **Dual-Bus Diagnostics & Telemetry** | `HS-CAN 500k` (Pins 6/14) + `MS-CAN 125k` (Pins 3/11) | `D2-on-CAN` + `OBD-II` | ✅ `16`-module ID scan · `15/15` module DTC scan & ACK-verified clearing (`0xAF 0x11`, **`0 DTC`**) · `~50 ms` live ECM telemetry & CSV road logger · PIN-free `142 B` `CarConfig` (`0xB9 0xFC`) & `247 B` `VehicleInfo` (`0xB9 0xFB`) reads |
+| **`CEM 0x50`** | `MC9S12XDT256` (`256 KB` Flash + `4 KB` EEPROM) · `HS-CAN 500k` | `0x1400` · `FCLKDIV=0x2B` · PIN (`0xBE -> 0xB9 0x00`) | ✅ Full Flash & EEPROM backups · Atomic Sector-0 (`$C100..$C18D`) `CarConfig` writer · `Diff-Only` `1 KB` Flash sector writes (`$F7FE` 16-bit ROM checksum + `$C101` 8-bit `CarConfig` checksum + `2 KB` PBL tail protection + mandatory pre-write snapshot + `100%` readback verify) |
+| **`CEML 0x40`** | `MC9S12XDT256` (`256 KB` Flash + `4 KB` EEPROM) · `MS-CAN 125k` | `0x1400` · `FCLKDIV=0x13` | ✅ Full Flash & EEPROM backups · `Diff-Only` `1 KB` Flash sector writes (`$73FE = 0x5ACF` Steering Column Lock `SCL` integrity zones & `2 KB` PBL tail strictly protected + `100%` readback verify) |
+| **`DIM 0x51`** | `MC9S12HZ256` (`256 KB` Flash + `2 KB` EEPROM) · `MS-CAN 125k` | `0x3000` · `FCLKDIV=0x27` | ✅ Full Flash & `2 KB` EEPROM backups (`95.21%` identical vs. bench UPA-USB dump) · `Diff-Only` Block-0 `1 KB` Flash sector writes with `100%` readback verify |
+| **`ECM 0x11 / 0x7A`** (`Bosch EDC16C34`) | `MPC562` + `ST M58BW016DB` (`2.0 MB` Flash / `256 KB` Cal) · `HS-CAN 500k` | `0x007FC000` (custom `MPC562` SBL) | ✅ Full `2.0 MB` linear Flash backup · `Diff-Only` Flash & `256 KB` Calibration OBD writes (`BOOT+CBOOT 0x000000..0x03FFFF` locked/protected, live `CFI` sector geometry check, 32-bit BE `0xFADECAFE -> 0xCAFEAFFE` block checksum verification + `100%` readback verify) |
+
 ### Scope & BETA Boundaries
-- **Verified Live Hardware Interfaces:** **[Teensy 4.0 Dual-CAN J2534](https://github.com/AyemKaan/teensy4-dual-can-j2534)** *(author's custom hardware — 100% live-verified across simultaneous HS-CAN 500k + MS-CAN 125k Pins 3/11, all 16 modules, and `CEM`/`CEML`/`DIM` operations)* and **DrewTech MongoosePro JLR** (HS-CAN 500k). Registry enumeration also supports MongoosePro Volvo, Volvo DiCE, Scanmatik 2 Pro, Tactrix OpenPort 2.0, CarDAQ-Plus, and VCX SE drivers.
-- **Unverified / Safety-Locked BETA Scope:** Physical P2/P3 vehicles, UDS service routines/actuators/IMA/VIN writes, and P1 Sector-0 single-block `/api/write_p1_carconfig` live writes are BETA / unverified on hardware. Key/transponder programming, immobilizer sync, odometer editing, and `ECM` OBD writing are intentionally excluded/locked.
+- **Verified Live Hardware Interfaces:** **[Teensy 4.0 Dual-CAN J2534](https://github.com/AyemKaan/teensy4-dual-can-j2534)** *(author's custom hardware — 100% live-verified across simultaneous HS-CAN 500k + MS-CAN 125k Pins 3/11, all 16 modules, and `CEM`/`CEML`/`DIM`/`ECM` read/write operations)* and **DrewTech MongoosePro JLR** (HS-CAN 500k). Registry enumeration also supports MongoosePro Volvo, Volvo DiCE, Scanmatik 2 Pro, Tactrix OpenPort 2.0, CarDAQ-Plus, and VCX SE drivers.
+- **Unverified / Safety-Locked Scope:** Physical P2/P3 vehicles, UDS service routines/actuators/IMA/VIN writes, and live `DIM` EEPROM odometer writes remain untested on hardware or safety-gated. Key/transponder programming and immobilizer synchronization are intentionally excluded.
 
 ---
 
@@ -163,30 +174,31 @@ flowchart TD
 
 ---
 
-## 6. Open Source vs Prebuilt Release
+## 6. Full 6-Tab Open Source Release (`GNU GPL-3.0`)
 
-This repository is licensed under **GNU GPL v3.0** ([LICENSE](LICENSE)) and publishes the **unencrypted source code** for the core suite:
+Starting with **`v2.30.00`**, this repository is licensed under **GNU GPL v3.0** ([LICENSE](LICENSE)) and publishes the **complete, unencrypted source code for all 6 tabs**—including the live P1 `CarConfig` Sector-0 writer and the full multi-ECU `RAM-SBL` read/differential-write C++ engine with all 4 embedded SBL payloads:
 
-| Component | Included in Git Source | Included in [GitHub Release ZIP](https://github.com/AyemKaan/volvo-passthru-cem/releases/tag/v2.29.00) |
+| Component | Included in Git Source | Included in [GitHub Release ZIP](https://github.com/AyemKaan/volvo-passthru-cem/releases/tag/v2.30.00) |
 | :--- | :---: | :---: |
-| **Tabs 1–5 C++ Engine** (`volvo_diag_server.cpp`: J2534 Dual-Bus, D2/ISO-TP/UDS, DTC lookup, Live Telemetry & CSV, Service Reference, ECU ID/Terminal, Factory CEM `CarConfig` read & dry-run) | ✅ Open Source (GPL-3.0) | ✅ |
+| **Tabs 1–5 C++ Engine** (`volvo_diag_server.cpp`: J2534 Dual-Bus, D2/ISO-TP/UDS, DTC lookup, Live Telemetry & CSV, Service Reference, ECU ID/Terminal, Factory CEM `CarConfig` read, 6-mode `JC`, dry-run & live Sector-0 writer) | ✅ Open Source (GPL-3.0) | ✅ |
 | **Unencrypted 6-Tab Web UI** (`index.html`, no obfuscation) | ✅ Open Source (GPL-3.0) | ✅ |
 | **Tab 6 Offline Image Workbench** (Hex/ASCII viewer, backup diff, image import, P1/EDC16 checksum validator) | ✅ Open Source (GPL-3.0) | ✅ |
-| **Tab 6 Live RAM-SBL ECU Read/Write Engine & SBL Payloads** (`CEM 0x50` / `CEML 0x40` / `DIM 0x51` / `ECM 0x11`) | ❌ Excluded from source | ✅ Prebuilt `volvo_diag_server.exe` |
+| **Tab 6 Live RAM-SBL ECU Read/Write Engine & 4 Embedded SBL Payloads** (`volvo_sbl_embedded.generated.h`: `CEM 0x50`, `CEML 0x40`, `DIM 0x51`, `ECM 0x11` `EDC16C34`) | ✅ Open Source (GPL-3.0) | ✅ |
+| **Personal Vehicle Backups, Firmware Dumps, VINs & PINs** | ❌ Never included | ❌ Never included |
 
-### Build From Source (Tabs 1–5 Open-Source Core)
+### Build From Source (Complete 6-Tab Suite)
 Requires **Visual Studio 2022 Build Tools** (or Community/Pro/Enterprise) with the C++ x86 desktop workload:
 ```bat
 build_server.bat
 volvo_diag_server.exe --selftest
 ```
-Run `volvo_diag_server.exe` with `index.html` in the same folder. Live RAM-SBL requests on source-built binaries cleanly return `PROPRIETARY_SBL_MODULE`.
+Run `volvo_diag_server.exe` with `index.html` in the same folder.
 
 ---
 
 ## 7. Quick Start
 
-1. Download **`Volvo_PassThru_CEM_v2.29.00.zip`** from **[Releases](https://github.com/AyemKaan/volvo-passthru-cem/releases)** (full 6-tab prebuilt binary) or build Tabs 1–5 from source using `build_server.bat`.
+1. Download **`Volvo_PassThru_CEM_v2.30.00.zip`** from **[Releases](https://github.com/AyemKaan/volvo-passthru-cem/releases)** or build directly from source using `build_server.bat`.
 2. Install your Windows **32-bit SAE J2534 PassThru** driver—for **100% guaranteed HS-CAN + MS-CAN compatibility**, use **[Teensy 4.0 Dual-CAN J2534](https://github.com/AyemKaan/teensy4-dual-can-j2534)**—and connect the adapter between PC USB and the vehicle OBD-II port.
 3. Switch ignition to **Position II** (engine OFF; maintain steady battery voltage `>= 12.2V` when performing ECU operations).
 4. Launch **`volvo_diag_server.exe`** and open **`http://127.0.0.1:8090`** in any modern browser.
@@ -194,8 +206,9 @@ Run `volvo_diag_server.exe` with `index.html` in the same folder. Live RAM-SBL r
 
 ---
 
-## 8. Engineering Credits & License
+## 8. Engineering Credits, Community & License
 
 - **Systems Architecture & Engineering:** [Ayem Kaan Yildirim](https://kaanyildirim.com/) (*Automotive Systems & Energy Storage Engineer*)
-- **License:** Open-source components are licensed under the **GNU General Public License v3.0 (GPL-3.0)**. See [LICENSE](LICENSE).
+- **Community Research Acknowledgment:** Full 6-mode OEM `JC` (`Byte 35`) automatic headlight enumeration cross-verified with **[VCC — Volvo Car Companion](https://github.com/Geci79/VCC)** by Gianmarco (`Geci79`).
+- **License:** Licensed under the **GNU General Public License v3.0 (GPL-3.0)**. See [LICENSE](LICENSE).
 - **Third-Party Reference Data:** OEM service reference texts and diagnostic identifiers remain the property of their respective owners.

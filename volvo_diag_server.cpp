@@ -1,8 +1,9 @@
 // ============================================================================
-// Volvo PassThru CEM v2.29.00 · Open Source J2534 Diagnostic Core (Tabs 1-5)
+// Volvo PassThru CEM v2.30.00 · Full 6-Tab Open Source J2534 Suite (GPL-3.0)
 // Single-File Native C++ Backend Server (WinSock2 + MSVC x86)
 // Compliant with Volvo D2-on-CAN, UDS (ISO 14229/15765-2) & SAE J1979
 // Dual-Bus J2534 Engine: HS-CAN 500 kbps + MS-CAN 125 kbps (Pin 3/11) + K-Line
+// Includes Live P1 CarConfig Sector-0 & Multi-ECU RAM-SBL Read/Write Engine
 // Copyright (C) 2026 Ayem Kaan Yildirim — Licensed under GNU GPL-3.0
 // ============================================================================
 
@@ -31,6 +32,7 @@
 
 #include "volvo_dtc_full.generated.h"
 #include "volvo_service_reference.generated.h"
+#include "volvo_sbl_embedded.generated.h"
 
 #pragma comment(lib, "ws2_32.lib")
 #pragma comment(lib, "advapi32.lib")
@@ -1809,6 +1811,141 @@ static std::string MakeTimestampString() {
     return std::string(buf);
 }
 
+static bool LoadAndVerifySblHexFile32(const std::string& relPath,
+                                      const std::string& expectedSha256,
+                                      uint32_t minRamAddr,
+                                      uint32_t maxRamAddr,
+                                      std::vector<std::pair<uint32_t, std::vector<uint8_t>>>& outRecords,
+                                      std::string& outSha256,
+                                      std::string& outErr) {
+    outRecords.clear();
+    outSha256.clear();
+    outErr.clear();
+
+    std::string raw;
+    std::string hexPath = ResolveWorkspaceRelativePath(relPath);
+    if (!hexPath.empty()) {
+        std::ifstream ifs(hexPath, std::ios::binary);
+        if (!ifs.is_open()) {
+            outErr = "SBL dosyasi acilamadi: " + hexPath;
+            return false;
+        }
+        raw.assign((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        ifs.close();
+    } else if (!GetEmbeddedSblHex(relPath, raw)) {
+        outErr = "SBL dosyasi bulunamadi: " + relPath;
+        return false;
+    }
+    if (raw.empty()) {
+        outErr = "SBL dosyasi bos.";
+        return false;
+    }
+
+    outSha256 = Sha256Hex((const uint8_t*)raw.data(), raw.size());
+    std::string expUpper = expectedSha256;
+    std::transform(expUpper.begin(), expUpper.end(), expUpper.begin(), [](unsigned char c){ return (char)std::toupper(c); });
+    if (!expUpper.empty() && outSha256 != expUpper) {
+        outErr = "SBL SHA-256 uyusmazligi! Beklenen: " + expUpper + ", Bulunan: " + outSha256;
+        return false;
+    }
+
+    std::istringstream iss(raw);
+    std::string line;
+    bool sawEof = false;
+    uint32_t extBase = 0;
+    while (std::getline(iss, line)) {
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t')) line.pop_back();
+        if (line.empty()) continue;
+        if (line[0] != ':' || line.size() < 11 || ((line.size() - 1) % 2) != 0) {
+            outErr = "Intel HEX bicim hatasi.";
+            return false;
+        }
+        std::vector<uint8_t> rec;
+        for (size_t i = 1; i < line.size(); i += 2) {
+            char hx[3] = { line[i], line[i + 1], 0 };
+            char* endp = NULL;
+            unsigned long v = strtoul(hx, &endp, 16);
+            if (!endp || *endp != '\0') {
+                outErr = "Intel HEX gecersiz karakter.";
+                return false;
+            }
+            rec.push_back((uint8_t)v);
+        }
+        uint32_t sum = 0;
+        for (uint8_t b : rec) sum += b;
+        if ((sum & 0xFF) != 0 || rec.size() < 5) {
+            outErr = "Intel HEX satir checksum hatasi.";
+            return false;
+        }
+        uint8_t byteCount = rec[0];
+        if (rec.size() != (size_t)byteCount + 5) {
+            outErr = "Intel HEX satir uzunluk hatasi.";
+            return false;
+        }
+        uint16_t addr = (uint16_t)(((uint16_t)rec[1] << 8) | rec[2]);
+        uint8_t rtype = rec[3];
+        if (rtype == 0x01) {
+            sawEof = true;
+            break;
+        }
+        if (rtype == 0x04) {
+            if (byteCount != 2 || addr != 0) {
+                outErr = "Gecersiz Intel HEX Extended Linear Address (04) kaydi.";
+                return false;
+            }
+            extBase = (((uint32_t)rec[4] << 24) | ((uint32_t)rec[5] << 16));
+            continue;
+        }
+        if (rtype != 0x00) {
+            outErr = "Izin verilmeyen Intel HEX kayit turu.";
+            return false;
+        }
+        if (byteCount > 0) {
+            uint64_t fullStart = (uint64_t)extBase + (uint64_t)addr;
+            uint64_t fullEnd = fullStart + (uint64_t)byteCount - 1ULL;
+            if (fullStart < (uint64_t)minRamAddr || fullEnd > (uint64_t)maxRamAddr) {
+                char msgBuf[128];
+                sprintf(msgBuf, "SBL kaydi izin verilen RAM (0x%X..0x%X) sinirlari disinda.",
+                        minRamAddr, maxRamAddr);
+                outErr = msgBuf;
+                return false;
+            }
+            std::vector<uint8_t> payload(rec.begin() + 4, rec.end() - 1);
+            outRecords.push_back(std::make_pair((uint32_t)fullStart, payload));
+        }
+    }
+    if (!sawEof || outRecords.empty()) {
+        outErr = "SBL Intel HEX eksik veri veya EOF kaydi yok.";
+        return false;
+    }
+    return true;
+}
+
+static bool LoadAndVerifySblHexFile(const std::string& relPath,
+                                    const std::string& expectedSha256,
+                                    std::vector<std::pair<uint16_t, std::vector<uint8_t>>>& outRecords,
+                                    std::string& outSha256,
+                                    std::string& outErr) {
+    outRecords.clear();
+    std::vector<std::pair<uint32_t, std::vector<uint8_t>>> recs32;
+    if (!LoadAndVerifySblHexFile32(relPath, expectedSha256, 0x1400U, 0x3FFFU, recs32, outSha256, outErr)) {
+        return false;
+    }
+    for (size_t i = 0; i < recs32.size(); i++) {
+        outRecords.push_back(std::make_pair((uint16_t)(recs32[i].first & 0xFFFFU), recs32[i].second));
+    }
+    return true;
+}
+
+static bool LoadAndVerifyP1SblHex(std::vector<std::pair<uint16_t, std::vector<uint8_t>>>& outRecords,
+                                   std::string& outSha256,
+                                   std::string& outErr) {
+    return LoadAndVerifySblHexFile(
+        "tools\\cem_sbl_dumper\\sbl\\SBL_HC12S9X_CAN4_1400.hex",
+        "17FA3FEEB404DB403B0D4E8DA32C6BA3D4FAC9904D0534A43D2400E276D51A14",
+        outRecords, outSha256, outErr);
+}
+
 static bool LoadLocalP1BackupSector0(std::vector<uint8_t>& outSector1024,
                                      std::string& outSourcePath,
                                      std::string& outSourceDesc,
@@ -2009,7 +2146,14 @@ static std::string DescribeP1CarConfigValueTr(size_t byteIdx, uint8_t val) {
         case 25: return (val <= 0x01) ? "Kapali" : ("Acik (Yol Bilgisayari Tip-" + std::to_string((int)val) + ")");
         case 26: return (val <= 0x01) ? "Kapali" : "Acik (Hareket Halinde Otomatik Kilit)";
         case 29: return (val <= 0x01) ? "Yok / Kapali" : ((val == 0x02) ? "Fabrika Alarm Aktif" : "Alarm Tip-" + std::to_string((int)val));
-        case 35: return (val <= 0x01) ? "Konum 0 Kisa Far (DRL / $C123=0x01)" : ((val == 0x02) ? "Konum 0 Manuel / Pos0 Park Yamasi ($C123=0x02)" : "Ozel DRL Modu (0x03)");
+        case 35:
+            if (val == 0x01) return "0x01 ZERO/DIP - Park haric kisa far hep acik (Iskandinav DRL)";
+            if (val == 0x02) return "0x02 STDLIGHT - Standart aydinlatma (Konum 0 kapali)";
+            if (val == 0x03) return "0x03 ALL/DIP - Tum konumlarda kisa far acik";
+            if (val == 0x04) return "0x04 DRL 0P - Konum 0 ve Park'ta ozel gunduz fari (DRL)";
+            if (val == 0x05) return "0x05 DRL A - AUTO konumunda ozel gunduz fari (DRL)";
+            if (val == 0x06) return "0x06 DRL DA - Tum konumlarda ozel DRL / gece kisa far";
+            return "JC Mod 0x" + std::to_string((int)val);
         case 37: return (val <= 0x01) ? "Yok / Kapali" : "On Sis Fari Aktif";
         case 47: return (val <= 0x01) ? "Yok / Kapali" : "Yagmur Sensoru (RSM) Aktif";
         case 48: return (val <= 0x01) ? "Yok / Kapali" : "Keyless Entry/Go Aktif";
@@ -2082,7 +2226,14 @@ static std::string DescribeP1CarConfigValueEn(size_t byteIdx, uint8_t val) {
         case 25: return (val <= 0x01) ? "Off" : ("On (Trip Computer Type-" + std::to_string((int)val) + ")");
         case 26: return (val <= 0x01) ? "Off" : "On (Auto-Lock While Driving)";
         case 29: return (val <= 0x01) ? "None / Off" : ((val == 0x02) ? "Factory Alarm Active" : "Alarm Type-" + std::to_string((int)val));
-        case 35: return (val <= 0x01) ? "Pos 0 Low Beam (DRL / $C123=0x01)" : ((val == 0x02) ? "Pos 0 Manual / Park Patch ($C123=0x02)" : "Custom DRL Mode (0x03)");
+        case 35:
+            if (val == 0x01) return "0x01 ZERO/DIP - Dipped beam except parking position";
+            if (val == 0x02) return "0x02 STDLIGHT - Standard lighting (Pos 0 off)";
+            if (val == 0x03) return "0x03 ALL/DIP - Dipped beam in every position";
+            if (val == 0x04) return "0x04 DRL 0P - Dedicated DRL in positions 0 and P";
+            if (val == 0x05) return "0x05 DRL A - Dedicated DRL in AUTO position";
+            if (val == 0x06) return "0x06 DRL DA - Dedicated DRL or dipped beam in every position";
+            return "JC Mode 0x" + std::to_string((int)val);
         case 37: return (val <= 0x01) ? "None / Off" : "Front Fog Lights Active";
         case 47: return (val <= 0x01) ? "None / Off" : "Rain Sensor (RSM) Active";
         case 48: return (val <= 0x01) ? "None / Off" : "Keyless Entry/Go Active";
@@ -2141,7 +2292,12 @@ static const P1FeatureBinding P1_UI_FEATURE_BINDINGS[] = {
 };
 
 static int P1RawToUiValue(const std::string& feature, uint8_t raw) {
-    if (feature == "CRUISE_CONTROL" || feature == "ALARM_SIREN" || feature == "DRL_MODE" ||
+    if (feature == "DRL_MODE") {
+        if (raw <= 0x01) return 0;
+        if (raw >= 0x06) return 5;
+        return (int)raw - 1;
+    }
+    if (feature == "CRUISE_CONTROL" || feature == "ALARM_SIREN" ||
         feature == "PARK_ASSIST" || feature == "TPMS_MODE" || feature == "TRAILER_MODULE") {
         if (raw <= 0x01) return 0;
         if (raw == 0x02) return 1;
@@ -2197,8 +2353,12 @@ static bool MapUiFeatureToP1ByteUpdate(const std::string& feature, int uiVal, ui
         return true;
     }
 
-    if (feature == "CRUISE_CONTROL" || feature == "ALARM_SIREN" || feature == "DRL_MODE" ||
-        feature == "PARK_ASSIST" || feature == "TPMS_MODE" || feature == "TRAILER_MODULE") {
+    if (feature == "DRL_MODE") {
+        if (uiVal <= 0) outNewRaw = 0x01;
+        else if (uiVal >= 5) outNewRaw = 0x06;
+        else outNewRaw = (uint8_t)(uiVal + 1);
+    } else if (feature == "CRUISE_CONTROL" || feature == "ALARM_SIREN" ||
+               feature == "PARK_ASSIST" || feature == "TPMS_MODE" || feature == "TRAILER_MODULE") {
         if (uiVal <= 0) outNewRaw = 0x01;
         else if (uiVal == 1) outNewRaw = 0x02;
         else outNewRaw = 0x03;
@@ -2410,6 +2570,563 @@ struct P1SblCleanupGuard {
     }
 };
 
+static bool TxPblSblDiag_Locked(unsigned long chan, unsigned long proto, const uint8_t* data8) {
+    if (!chan || !g_vci.PassThruWriteMsgs) return false;
+    PASSTHRU_MSG m;
+    PackCanFrame(m, 0x000FFFFE, data8, 8, proto);
+    unsigned long n = 1;
+    return g_vci.PassThruWriteMsgs(chan, &m, &n, 200) == STATUS_NOERROR;
+}
+
+template <typename PredFn>
+static bool WaitPblSblFrameOnChan_Locked(unsigned long chan, PredFn pred, uint8_t* outData8, uint32_t& outCanId,
+                                         int timeoutMs, std::string& outSeenSummary) {
+    outSeenSummary.clear();
+    if (!chan || !g_vci.PassThruReadMsgs) return false;
+    std::vector<std::string> seenOther;
+    auto start = std::chrono::steady_clock::now();
+    while (std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count() < timeoutMs) {
+        PASSTHRU_MSG rx[32];
+        unsigned long numRx = 32;
+        long st = g_vci.PassThruReadMsgs(chan, rx, &numRx, 35);
+        if ((st == STATUS_NOERROR || st == 0x09) && numRx > 0) {
+            for (unsigned long i = 0; i < numRx; i++) {
+                if ((rx[i].RxStatus & 0x01UL) != 0) continue; // ignore TX echoes
+                if (rx[i].DataSize != 12) continue;
+                uint32_t rxId = ((uint32_t)rx[i].Data[0] << 24) | ((uint32_t)rx[i].Data[1] << 16) |
+                                ((uint32_t)rx[i].Data[2] << 8) | (uint32_t)rx[i].Data[3];
+                if (rxId == 0x000FFFFE) continue;
+                const uint8_t* d = &rx[i].Data[4];
+                if (pred(rxId, d)) {
+                    memcpy(outData8, d, 8);
+                    outCanId = rxId;
+                    return true;
+                }
+                if (seenOther.size() < 6) {
+                    char fbuf[64];
+                    sprintf(fbuf, "0x%08X:%02X%02X%02X%02X", rxId, d[0], d[1], d[2], d[3]);
+                    seenOther.push_back(fbuf);
+                }
+            }
+        }
+    }
+    for (size_t i = 0; i < seenOther.size(); i++) {
+        if (i > 0) outSeenSummary += ", ";
+        outSeenSummary += seenOther[i];
+    }
+    return false;
+}
+
+template <typename PredFn>
+static bool WaitPblSblFrame_Locked(PredFn pred, uint8_t* outData8, uint32_t& outCanId,
+                                   int timeoutMs, std::string& outSeenSummary) {
+    return WaitPblSblFrameOnChan_Locked(g_vci.channelHsCan, pred, outData8, outCanId, timeoutMs, outSeenSummary);
+}
+
+static bool ExecuteP1Sector0CarConfigWrite_Locked(const std::vector<uint8_t>& pinBytes,
+                                                 const std::vector<std::pair<size_t, uint8_t>>& updates,
+                                                 bool allowCriticalHw,
+                                                 bool allowUnmeasuredVoltage,
+                                                 std::vector<uint8_t>& outFinalCc142,
+                                                 std::string& outJsonResp) {
+    outFinalCc142.clear();
+
+    if (!g_vci.isConnected || g_vci.isSimulator || !g_vci.channelHsCan) {
+        outJsonResp = "{\"success\":false,\"error\":\"Araç veya J2534 donanımı bağlı değil. Fiziksel CEM 0x50 bağlantısı gereklidir.\"}";
+        return false;
+    }
+    if (pinBytes.size() != 6) {
+        outJsonResp = "{\"success\":false,\"error\":\"SECURITY_ACCESS_DENIED: Geçerli 6-byte (12 hex karakter) CEM PIN kodu girilmelidir.\"}";
+        return false;
+    }
+    std::string policyErr;
+    if (!ValidateP1ByteUpdatesPolicy(updates, allowCriticalHw, policyErr)) {
+        outJsonResp = "{\"success\":false,\"error\":\"" + EscapeJson(policyErr) + "\"}";
+        return false;
+    }
+
+    // Measure battery voltage directly from J2534 hardware
+    double volt = ReadHardwareBatteryVoltage_Locked();
+    if (volt > 0.0 && volt < 12.2) {
+        std::ostringstream ss;
+        ss << "{\"success\":false,\"error\":\"VOLTAGE_SAFETY_LOCK: Ölçülen akü voltajı "
+           << std::fixed << std::setprecision(1) << volt
+           << "V (< 12.2V). Flash silme/yazma güvenlik gereği durduruldu.\"}";
+        outJsonResp = ss.str();
+        return false;
+    }
+    if (volt <= 0.0 && !allowUnmeasuredVoltage) {
+        outJsonResp = "{\"success\":false,\"errorCode\":\"VOLTAGE_UNMEASURED\",\"error\":\"Adaptör Pin-16 akü voltajı ölçemedi (0.0V / Teensy VBATT yok). Harici akü şarj cihazı (>=12.5V) bağlıysa onayla devam edin.\"}";
+        return false;
+    }
+
+    // Pre-verify SBL binary and backup directory before touching CAN bus
+    std::vector<std::pair<uint16_t, std::vector<uint8_t>>> sblRecords;
+    std::string sblSha256, sblErr;
+    if (!LoadAndVerifyP1SblHex(sblRecords, sblSha256, sblErr)) {
+        outJsonResp = "{\"success\":false,\"error\":\"" + EscapeJson(sblErr) + "\"}";
+        return false;
+    }
+
+    std::string backupDir = GetExeDir() + "\\backups\\cem_sector0_backups";
+    if (!EnsureDirectoryRecursive(backupDir)) {
+        outJsonResp = "{\"success\":false,\"error\":\"Yedek klasörü oluşturulamadı: " + EscapeJson(backupDir) + "\"}";
+        return false;
+    }
+
+    // Step 4: Read Normal-Mode D2 0xB9 0xFC & 0xB9 0xFB baseline
+    SendD2KeepAliveBurst_Locked();
+    std::vector<uint8_t> rxB9FC, rxB9FB;
+    if (!SendReceiveD2_Locked(false, 0x50, { 0xB9, 0xFC }, rxB9FC, 800) ||
+        rxB9FC.size() < 145 || rxB9FC[1] != 0xF9 || rxB9FC[2] != 0xFC) {
+        outJsonResp = "{\"success\":false,\"error\":\"Normal modda CEM 0x50 üzerinden CarConfig (0xB9 0xFC) okunamadı. Kontak Konum II açık olmalıdır.\"}";
+        return false;
+    }
+    std::vector<uint8_t> liveB9FC(rxB9FC.begin() + 3, rxB9FC.begin() + 145);
+    if (liveB9FC[0] != 0x8C || CalculateP1CarConfigChecksum(liveB9FC.data()) != liveB9FC[1]) {
+        outJsonResp = "{\"success\":false,\"error\":\"CEM'den okunan canlı CarConfig (0xB9 0xFC) başlık/checksum doğrulamasını geçemedi.\"}";
+        return false;
+    }
+
+    if (!SendReceiveD2_Locked(false, 0x50, { 0xB9, 0xFB }, rxB9FB, 800) ||
+        rxB9FB.size() < 35 || rxB9FB[1] != 0xF9 || rxB9FB[2] != 0xFB) {
+        outJsonResp = "{\"success\":false,\"error\":\"Normal modda CEM 0x50 üzerinden VehicleInfo (0xB9 0xFB) okunamadı.\"}";
+        return false;
+    }
+    std::vector<uint8_t> liveB9FB(rxB9FB.begin() + 3, rxB9FB.end());
+
+    // Step 5: RAII Cleanup Guard + Pass-All 29-bit Filter
+    P1SblCleanupGuard cleanupGuard;
+    cleanupGuard.Begin();
+
+    auto failAbort = [&](const std::string& msg) -> bool {
+        cleanupGuard.Cleanup();
+        outJsonResp = "{\"success\":false,\"error\":\"" + EscapeJson(msg) + "\"}";
+        return false;
+    };
+
+    // Step 6: Enter ProgMode (0xFF 0x86 on HS + MS every 5ms for 5000ms)
+    cleanupGuard.progModeEntered = true;
+    DrainRxBufferOnChannel_Locked(g_vci.channelHsCan);
+    if (g_vci.hasMsCan && g_vci.channelMsCan) DrainRxBufferOnChannel_Locked(g_vci.channelMsCan);
+
+    const uint8_t progReq[8] = { 0xFF, 0x86, 0, 0, 0, 0, 0, 0 };
+    int txOk = 0;
+    auto progEnd = std::chrono::steady_clock::now() + std::chrono::milliseconds(5000);
+    while (std::chrono::steady_clock::now() < progEnd) {
+        auto tickStart = std::chrono::steady_clock::now();
+        if (TxPblSblDiag_Locked(g_vci.channelHsCan, g_vci.hsProtocol, progReq)) txOk++;
+        if (g_vci.hasMsCan && g_vci.channelMsCan) {
+            TxPblSblDiag_Locked(g_vci.channelMsCan, g_vci.msProtocol, progReq);
+        }
+        auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - tickStart).count();
+        if (elapsed < 5) std::this_thread::sleep_for(std::chrono::milliseconds(5 - elapsed));
+    }
+    if (txOk == 0) {
+        return failAbort("Programlama modu (0xFF 0x86) CAN iletimi başarısız oldu.");
+    }
+
+    // Wait 250ms bus silence (max 5000ms)
+    auto quietStart = std::chrono::steady_clock::now();
+    auto silenceDeadline = quietStart + std::chrono::milliseconds(5000);
+    while (std::chrono::steady_clock::now() < silenceDeadline) {
+        PASSTHRU_MSG rx[32];
+        unsigned long n = 32;
+        bool gotOtherTraffic = false;
+        if (g_vci.PassThruReadMsgs(g_vci.channelHsCan, rx, &n, 20) == STATUS_NOERROR && n > 0) {
+            for (unsigned long i = 0; i < n; i++) {
+                if ((rx[i].RxStatus & 0x01UL) == 0) {
+                    gotOtherTraffic = true;
+                    break;
+                }
+            }
+        }
+        if (gotOtherTraffic) quietStart = std::chrono::steady_clock::now();
+        else if (std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - quietStart).count() >= 250) {
+            break;
+        }
+    }
+    DrainRxBufferOnChannel_Locked(g_vci.channelHsCan);
+
+    // Step 7: PBL Handshake -> get_hw_no (0x88 -> 0x8E), start_pbl (0xC0 -> 0xC6), unlock_pin (0xBE -> 0xB9)
+    uint8_t rsp[8] = {0};
+    uint32_t rspCid = 0;
+    std::string seenSummary;
+
+    const uint8_t hwReq[8] = { 0x50, 0x88, 0, 0, 0, 0, 0, 0 };
+    DrainRxBufferOnChannel_Locked(g_vci.channelHsCan);
+    if (!TxPblSblDiag_Locked(g_vci.channelHsCan, g_vci.hsProtocol, hwReq) ||
+        !WaitPblSblFrame_Locked([](uint32_t, const uint8_t* d){ return d[0] == 0x50 && d[1] == 0x8E; }, rsp, rspCid, 2000, seenSummary)) {
+        return failAbort("CEM 0x50 PBL donanım kimliği (0x88 -> 0x8E) yanıt vermedi" + (seenSummary.empty() ? "." : (" [" + seenSummary + "].")));
+    }
+    char hwBuf[16];
+    sprintf(hwBuf, "%02X%02X%02X%02X%02X%02X", rsp[2], rsp[3], rsp[4], rsp[5], rsp[6], rsp[7]);
+    std::string hwNo(hwBuf);
+    if (hwNo != "000031254749" && hwNo != "000031296881" && hwNo != "000031327215") {
+        return failAbort("Desteklenmeyen P1 CEM donanım numarası (" + hwNo + "). Yalnızca doğrulanmış P1 CEM donanımları desteklenir.");
+    }
+
+    const uint8_t pblStartReq[8] = { 0x50, 0xC0, 0, 0, 0, 0, 0, 0 };
+    DrainRxBufferOnChannel_Locked(g_vci.channelHsCan);
+    if (!TxPblSblDiag_Locked(g_vci.channelHsCan, g_vci.hsProtocol, pblStartReq) ||
+        !WaitPblSblFrame_Locked([](uint32_t, const uint8_t* d){ return d[0] == 0x50 && d[1] == 0xC6; }, rsp, rspCid, 2000, seenSummary)) {
+        return failAbort("CEM 0x50 PBL başlatılamadı (0xC0 -> 0xC6).");
+    }
+
+    uint8_t pinReq[8] = { 0x50, 0xBE, pinBytes[0], pinBytes[1], pinBytes[2], pinBytes[3], pinBytes[4], pinBytes[5] };
+    DrainRxBufferOnChannel_Locked(g_vci.channelHsCan);
+    if (!TxPblSblDiag_Locked(g_vci.channelHsCan, g_vci.hsProtocol, pinReq) ||
+        !WaitPblSblFrame_Locked([](uint32_t, const uint8_t* d){ return d[0] == 0x50 && d[1] == 0xB9; }, rsp, rspCid, 2000, seenSummary)) {
+        return failAbort("CEM 0x50 PBL PIN doğrulama yanıtı alınamadı (0xBE -> 0xB9).");
+    }
+    if (rsp[2] != 0x00) {
+        return failAbort("SECURITY_ACCESS_DENIED: CEM 0x50 PBL PIN kodunu reddetti (0xB9 != 0x00). İşlem RAM-SBL yüklenmeden güvenle iptal edildi.");
+    }
+
+    auto jumpAddr = [&](uint16_t addr16) -> bool {
+        uint8_t req[8] = { 0x50, 0x9C, 0x00, 0x00, (uint8_t)((addr16 >> 8) & 0xFF), (uint8_t)(addr16 & 0xFF), 0, 0 };
+        DrainRxBufferOnChannel_Locked(g_vci.channelHsCan);
+        return TxPblSblDiag_Locked(g_vci.channelHsCan, g_vci.hsProtocol, req) &&
+               WaitPblSblFrame_Locked([](uint32_t, const uint8_t* d){ return d[0] == 0x50 && d[1] == 0x9C; }, rsp, rspCid, 2000, seenSummary);
+    };
+
+    auto getChecksum = [&](uint16_t endAddr16, uint8_t& outCks) -> bool {
+        uint8_t req[8] = { 0x50, 0xB4, 0x00, 0x00, (uint8_t)((endAddr16 >> 8) & 0xFF), (uint8_t)(endAddr16 & 0xFF), 0, 0 };
+        if (!TxPblSblDiag_Locked(g_vci.channelHsCan, g_vci.hsProtocol, req)) return false;
+        if (!WaitPblSblFrame_Locked([](uint32_t, const uint8_t* d){ return d[0] == 0x50 && d[1] == 0xB1; }, rsp, rspCid, 2500, seenSummary)) return false;
+        outCks = rsp[2];
+        return true;
+    };
+
+    // Step 8: Upload verified SBL to RAM 0x1400 with per-record 0xB4 checksum verification
+    if (!jumpAddr(0x1400)) {
+        return failAbort("SBL başlangıç adresine (0x1400) geçilemedi.");
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+
+    for (size_t r = 0; r < sblRecords.size(); r++) {
+        uint16_t recAddr = sblRecords[r].first;
+        const std::vector<uint8_t>& recData = sblRecords[r].second;
+        if (!jumpAddr(recAddr)) {
+            return failAbort("SBL RAM adres ayarı başarısız (" + std::to_string(r + 1) + ").");
+        }
+        uint8_t cks = 0;
+        for (size_t pos = 0; pos < recData.size(); pos += 6) {
+            size_t len = ((recData.size() - pos) < 6) ? (recData.size() - pos) : 6;
+            for (size_t k = 0; k < len; k++) cks = PblAddChecksum(cks, recData[pos + k]);
+            uint8_t fr[8] = { 0x50, (uint8_t)((len == 6) ? 0xAE : (0xA8 + len)), 0, 0, 0, 0, 0, 0 };
+            for (size_t k = 0; k < len; k++) fr[2 + k] = recData[pos + k];
+            if (!TxPblSblDiag_Locked(g_vci.channelHsCan, g_vci.hsProtocol, fr)) {
+                return failAbort("SBL RAM aktarım hatası.");
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(6));
+        }
+        DrainRxBufferOnChannel_Locked(g_vci.channelHsCan);
+        uint16_t endAddr = (uint16_t)((recAddr + recData.size()) & 0xFFFFU);
+        uint8_t ecuCks = 0;
+        if (!getChecksum(endAddr, ecuCks) || ecuCks != cks) {
+            return failAbort("SBL yükleme checksum hatası (kayıt " + std::to_string(r + 1) + ").");
+        }
+    }
+    if (!jumpAddr(0x1400)) {
+        return failAbort("SBL çalıştırma adresi (0x1400) ayarlanamadı.");
+    }
+
+    // Step 9: Start & Configure SBL with exact 8 MHz FCLKDIV=0x2B (181.8 kHz)
+    const uint8_t sblGo[8] = { 0x50, 0xA0, 0, 0, 0, 0, 0, 0 };
+    DrainRxBufferOnChannel_Locked(g_vci.channelHsCan);
+    if (!TxPblSblDiag_Locked(g_vci.channelHsCan, g_vci.hsProtocol, sblGo) ||
+        !WaitPblSblFrame_Locked([](uint32_t, const uint8_t* d){ return d[0] == 0x50 && d[1] == 0xA0; }, rsp, rspCid, 2000, seenSummary)) {
+        return failAbort("RAM-SBL başlatma komutu (0xA0) yanıt vermedi.");
+    }
+    if (!WaitPblSblFrame_Locked([](uint32_t, const uint8_t* d){ return d[0] == 0xFF && d[1] == 0xAF && d[2] == 0x01; }, rsp, rspCid, 5000, seenSummary)) {
+        return failAbort("RAM-SBL canlılık bildirimi (0xFF 0xAF 0x01) alınamadı.");
+    }
+    cleanupGuard.sblStarted = true;
+    uint16_t partId = (uint16_t)(((uint16_t)rsp[3] << 8) | rsp[4]);
+    if (partId != 0xC001 && partId != 0xC411) {
+        return failAbort("Beklenmeyen MCU PartID: 0x" + std::to_string(partId) + ".");
+    }
+
+    // Configure 8 MHz Flash clock divider (0x2B -> 181.8 kHz, within 150..200 kHz spec)
+    const uint8_t cfgReq[8] = { 0x50, 0xCC, 0x2B, 0x2B, 0, 0, 0, 0 };
+    DrainRxBufferOnChannel_Locked(g_vci.channelHsCan);
+    if (!TxPblSblDiag_Locked(g_vci.channelHsCan, g_vci.hsProtocol, cfgReq) ||
+        !WaitPblSblFrame_Locked([](uint32_t, const uint8_t* d){ return d[0] == 0x50 && d[1] == 0xAF && d[2] == 0x02; }, rsp, rspCid, 3000, seenSummary)) {
+        return failAbort("SBL FCLKDIV/FPROT yapılandırma yanıtı (0xCC -> 0xAF 0x02) alınamadı.");
+    }
+    uint8_t fclkdiv = rsp[4];
+    uint8_t fprot = rsp[6];
+    if (fprot != 0xFF || (fclkdiv & 0x80) == 0 || (fclkdiv & 0x3F) < 0x13 || (fclkdiv & 0x3F) > 0x2F) {
+        char dbg[96];
+        sprintf(dbg, "Güvensiz Flash yapılandırması (FPROT=0x%02X, FCLKDIV=0x%02X); yazma iptal edildi.", fprot, fclkdiv);
+        return failAbort(dbg);
+    }
+
+    // Helper: read 1024-byte PPAGE 0xFF Sector 0 (0x8000..0x83FF) with checksum check
+    auto readSector0 = [&](std::vector<uint8_t>& out1024, std::string& errOut) -> bool {
+        const size_t kLen = 1024;
+        const size_t expectedPkts = (kLen + 4) / 5; // 205
+        for (int attempt = 0; attempt < 3; attempt++) {
+            out1024.assign(kLen, 0xFF);
+            std::vector<bool> seen(expectedPkts, false);
+            size_t seenCount = 0;
+            DrainRxBufferOnChannel_Locked(g_vci.channelHsCan);
+            const uint8_t d0Req[8] = { 0x50, 0xD0, 0x00, 0xFF, 0x80, 0x00, 0x04, 0x00 };
+            if (!TxPblSblDiag_Locked(g_vci.channelHsCan, g_vci.hsProtocol, d0Req)) continue;
+
+            bool pktErr = false;
+            auto pktDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(4000);
+            while (seenCount < expectedPkts && std::chrono::steady_clock::now() < pktDeadline) {
+                PASSTHRU_MSG rx[32];
+                unsigned long numRx = 32;
+                long st = g_vci.PassThruReadMsgs(g_vci.channelHsCan, rx, &numRx, 35);
+                if ((st == STATUS_NOERROR || st == 0x09) && numRx > 0) {
+                    for (unsigned long i = 0; i < numRx; i++) {
+                        if ((rx[i].RxStatus & 0x01UL) != 0 || rx[i].DataSize != 12) continue;
+                        uint32_t rxId = ((uint32_t)rx[i].Data[0] << 24) | ((uint32_t)rx[i].Data[1] << 16) |
+                                        ((uint32_t)rx[i].Data[2] << 8) | (uint32_t)rx[i].Data[3];
+                        if (rxId == 0x000FFFFE) continue;
+                        const uint8_t* d = &rx[i].Data[4];
+                        if (d[0] >= 0xA9 && d[0] <= 0xAD) {
+                            size_t rxlen = (size_t)(d[0] - 0xA8);
+                            size_t pktNo = ((size_t)d[1] << 8) | d[2];
+                            size_t off = pktNo * 5;
+                            if (pktNo >= expectedPkts || off + rxlen > kLen) {
+                                pktErr = true;
+                                break;
+                            }
+                            memcpy(&out1024[off], &d[3], rxlen);
+                            if (!seen[pktNo]) {
+                                seen[pktNo] = true;
+                                seenCount++;
+                            }
+                            pktDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(2000);
+                        }
+                    }
+                    if (pktErr) break;
+                }
+            }
+            if (pktErr || seenCount != expectedPkts) continue;
+            uint32_t calcSum = 0;
+            for (size_t i = 0; i < kLen; i++) calcSum += out1024[i];
+            uint8_t sblCks = 0;
+            if (getChecksum(0x8400, sblCks) && ((calcSum & 0xFF) == sblCks)) {
+                return true;
+            }
+        }
+        errOut = "PPAGE 0xFF Sektör 0 (0x8000..0x83FF) okuma / checksum doğrulaması başarısız oldu.";
+        return false;
+    };
+
+    // Step 10: Read live 1 KB Sector 0 & cross-verify against live Normal-Mode B9FC + B9FB + unused FF guards
+    std::vector<uint8_t> origSector;
+    std::string ioErr;
+    if (!readSector0(origSector, ioErr)) {
+        return failAbort(ioErr);
+    }
+    if (memcmp(&origSector[0x0100], liveB9FC.data(), 142) != 0) {
+        return failAbort("Sektör 0 ($C100) içeriği canlı CarConfig (0xB9 0xFC) ile birebir eşleşmiyor! Güvenlik gereği yazma iptal edildi.");
+    }
+    size_t cmpViLen = (liveB9FB.size() < 64) ? liveB9FB.size() : 64;
+    if (memcmp(&origSector[0x0000], liveB9FB.data(), cmpViLen) != 0) {
+        return failAbort("Sektör 0 ($C000) içeriği canlı VehicleInfo (0xB9 0xFB) ile eşleşmiyor! Güvenlik gereği yazma iptal edildi.");
+    }
+    for (size_t i = 0x018E; i < 0x0200; i++) {
+        if (origSector[i] != 0xFF) {
+            return failAbort("Sektör 0 beklenen boşluk alanında (0x018E..0x01FF) 0xFF dışı veri tespit edildi; yazma iptal edildi.");
+        }
+    }
+    for (size_t i = 0x0240; i < 0x0400; i++) {
+        if (origSector[i] != 0xFF) {
+            return failAbort("Sektör 0 beklenen boşluk alanında (0x0240..0x03FF) 0xFF dışı veri tespit edildi; yazma iptal edildi.");
+        }
+    }
+
+    // Step 11: Mandatory pre-erase disk backup of exact 1024-byte Sector 0
+    std::string ts = MakeTimestampString();
+    std::string beforePath = backupDir + "\\CEM_" + hwNo + "_Sector0_03C000_" + ts + "_BEFORE.bin";
+    if (!SaveBinaryFileExact(beforePath, origSector, ioErr)) {
+        return failAbort(ioErr);
+    }
+    std::string beforeSha256 = Sha256Hex(origSector.data(), origSector.size());
+
+    // Step 12: Construct modified 1024-byte Sector 0 & recompute 8-bit Byte[1] checksum
+    std::vector<uint8_t> newSector = origSector;
+    uint8_t oldChecksum = origSector[0x0101];
+    std::vector<std::string> appliedDiffsJson;
+    for (size_t i = 0; i < updates.size(); i++) {
+        size_t bIdx = updates[i].first;
+        uint8_t newVal = updates[i].second;
+        uint8_t oldVal = origSector[0x0100 + bIdx];
+        if (oldVal != newVal) {
+            newSector[0x0100 + bIdx] = newVal;
+            P1CarConfigByteMeta meta;
+            GetP1CarConfigMeta(bIdx, meta);
+            char oHex[8], nHex[8];
+            sprintf(oHex, "0x%02X", oldVal);
+            sprintf(nHex, "0x%02X", newVal);
+            std::ostringstream ds;
+            ds << "{\"byte\":" << bIdx << ",\"nameTr\":\"" << EscapeJson(meta.nameTr)
+               << "\",\"oldHex\":\"" << oHex << "\",\"newHex\":\"" << nHex
+               << "\",\"oldVal\":" << (int)oldVal << ",\"newVal\":" << (int)newVal << "}";
+            appliedDiffsJson.push_back(ds.str());
+        }
+    }
+    if (appliedDiffsJson.empty()) {
+        cleanupGuard.Cleanup();
+        outFinalCc142.assign(origSector.begin() + 0x0100, origSector.begin() + 0x018E);
+        char cksBuf[8]; sprintf(cksBuf, "0x%02X", oldChecksum);
+        std::ostringstream ss;
+        ss << "{\"success\":true,\"noOp\":true,\"hwNo\":\"" << hwNo << "\",\"partId\":\"0x"
+           << std::hex << std::uppercase << partId << std::dec << "\","
+           << "\"oldChecksumHex\":\"" << cksBuf << "\",\"newChecksumHex\":\"" << cksBuf << "\","
+           << "\"beforeSha256\":\"" << beforeSha256 << "\",\"afterSha256\":\"" << beforeSha256 << "\","
+           << "\"backupPath\":\"" << EscapeJson(beforePath) << "\",\"diffs\":[],"
+           << "\"livePostVerify\":true,"
+           << "\"steps\":[\"Secili ayarlar zaten CEM ile ayni; Flash silme/yazma yapilmadi.\"],"
+           << "\"message\":\"Secili degerler mevcut CEM yapılandırmasıyla zaten aynı.\"}";
+        outJsonResp = ss.str();
+        return true;
+    }
+
+    uint8_t newChecksum = CalculateP1CarConfigChecksum(&newSector[0x0100]);
+    newSector[0x0101] = newChecksum;
+
+    // Verify strict byte isolation: ONLY 0x0101..0x018D may differ
+    if (memcmp(&newSector[0x0000], &origSector[0x0000], 0x0101) != 0 ||
+        memcmp(&newSector[0x018E], &origSector[0x018E], 1024 - 0x018E) != 0) {
+        return failAbort("Sektör izolasyon doğrulaması başarısız (VehicleInfo/kalibrasyon alanı etkilendi); yazma iptal edildi.");
+    }
+
+    // Step 13: Erase Sector 0 (0xF8) + Word Program non-FFFF pairs (0xDA) + Readback Verify (+ Automatic Rollback on Error)
+    auto programAndVerifySector = [&](const std::vector<uint8_t>& target1024,
+                                      std::vector<uint8_t>& outReadback,
+                                      int& outWordsWritten,
+                                      std::string& outStageErr) -> bool {
+        outStageErr.clear();
+        outWordsWritten = 0;
+
+        // Note: SBL responds to 0xF8 and 0xDA using even CAN ID 0x00000000; pass-all 29-bit filter is active.
+        const uint8_t eraseReq[8] = { 0x50, 0xF8, 0x00, 0xFF, 0x80, 0x00, 0x00, 0x00 };
+        DrainRxBufferOnChannel_Locked(g_vci.channelHsCan);
+        if (!TxPblSblDiag_Locked(g_vci.channelHsCan, g_vci.hsProtocol, eraseReq) ||
+            !WaitPblSblFrame_Locked([](uint32_t, const uint8_t* d){ return d[0] == 0x50 && d[1] == 0xF9; }, rsp, rspCid, 3500, seenSummary)) {
+            outStageErr = "Sektör silme (0xF8 -> 0xF9) zaman aşımına uğradı" + (seenSummary.empty() ? "." : (" [" + seenSummary + "]."));
+            return false;
+        }
+        if (rsp[2] != 0x00) {
+            char eb[96];
+            sprintf(eb, "Sektör silme hata kodu döndürdü: 0x%02X (FCLKDIV=0x%02X).", rsp[2], rsp[4]);
+            outStageErr = eb;
+            return false;
+        }
+
+        for (size_t off = 0; off < 1024; off += 2) {
+            uint8_t b0 = target1024[off];
+            uint8_t b1 = target1024[off + 1];
+            if (b0 == 0xFF && b1 == 0xFF) continue;
+            uint16_t addr = (uint16_t)(0x8000U + off);
+            const uint8_t progWord[8] = {
+                0x50, 0xDA, 0x00, 0xFF,
+                (uint8_t)((addr >> 8) & 0xFF), (uint8_t)(addr & 0xFF),
+                b0, b1
+            };
+            if (!TxPblSblDiag_Locked(g_vci.channelHsCan, g_vci.hsProtocol, progWord) ||
+                !WaitPblSblFrame_Locked([](uint32_t, const uint8_t* d){ return d[0] == 0x50 && d[1] == 0xDB; }, rsp, rspCid, 1000, seenSummary)) {
+                char eb[96];
+                sprintf(eb, "Kelime yazma (0xDA @0x%04X) yanıt vermedi.", addr);
+                outStageErr = eb;
+                return false;
+            }
+            if (rsp[2] != 0x00) {
+                char eb[96];
+                sprintf(eb, "Kelime yazma (0xDA @0x%04X) hata verdi: 0x%02X.", addr, rsp[2]);
+                outStageErr = eb;
+                return false;
+            }
+            outWordsWritten++;
+        }
+
+        if (!readSector0(outReadback, outStageErr)) {
+            return false;
+        }
+        if (outReadback != target1024) {
+            outStageErr = "Yazma sonrası 1024-bayt Flash geri okuma doğrulaması uyuşmuyor!";
+            return false;
+        }
+        return true;
+    };
+
+    std::vector<uint8_t> readbackSector;
+    int wordsProgrammed = 0;
+    std::string progErr;
+    if (!programAndVerifySector(newSector, readbackSector, wordsProgrammed, progErr)) {
+        // Attempt immediate in-RAM SBL rollback to origSector while CEM is still in SBL
+        std::vector<uint8_t> rollbackSector;
+        int rbWords = 0;
+        std::string rbErr;
+        bool rbOk = programAndVerifySector(origSector, rollbackSector, rbWords, rbErr);
+        return failAbort(progErr + (rbOk ? " [OTOMATIK GERI YUKLEME BASARILI: Orijinal Sektör 0 eksiksiz geri yüklendi!]"
+                                         : (" [GERI YUKLEME HATASI: " + rbErr + " - Yedek dosyası: " + beforePath + "]")));
+    }
+
+    std::string verifiedPath = backupDir + "\\CEM_" + hwNo + "_Sector0_03C000_" + ts + "_VERIFIED.bin";
+    SaveBinaryFileExact(verifiedPath, readbackSector, ioErr);
+    std::string afterSha256 = Sha256Hex(readbackSector.data(), readbackSector.size());
+
+    // Step 14: Cleanly exit SBL -> Reset ECU -> Restore filters/keepalive -> Read Live 0xB9 0xFC to verify
+    cleanupGuard.Cleanup();
+
+    bool livePostVerify = false;
+    std::vector<uint8_t> postRx;
+    for (int retry = 0; retry < 3; retry++) {
+        SendD2KeepAliveBurst_Locked();
+        if (SendReceiveD2_Locked(false, 0x50, { 0xB9, 0xFC }, postRx, 800) &&
+            postRx.size() >= 145 && postRx[1] == 0xF9 && postRx[2] == 0xFC) {
+            livePostVerify = (memcmp(&postRx[3], &newSector[0x0100], 142) == 0);
+            if (livePostVerify) break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(350));
+    }
+
+    outFinalCc142.assign(readbackSector.begin() + 0x0100, readbackSector.begin() + 0x018E);
+
+    char oldCksBuf[8], newCksBuf[8], fclkBuf[8];
+    sprintf(oldCksBuf, "0x%02X", oldChecksum);
+    sprintf(newCksBuf, "0x%02X", newChecksum);
+    sprintf(fclkBuf, "0x%02X", fclkdiv);
+
+    std::ostringstream ss;
+    ss << "{\"success\":true,\"hwNo\":\"" << hwNo << "\",\"partId\":\"0x"
+       << std::hex << std::uppercase << partId << std::dec << "\","
+       << "\"voltage\":" << std::fixed << std::setprecision(1) << volt << ","
+       << "\"fclkdiv\":\"" << fclkBuf << "\","
+       << "\"oldChecksumHex\":\"" << oldCksBuf << "\","
+       << "\"newChecksumHex\":\"" << newCksBuf << "\","
+       << "\"wordsProgrammed\":" << wordsProgrammed << ","
+       << "\"beforeSha256\":\"" << beforeSha256 << "\","
+       << "\"afterSha256\":\"" << afterSha256 << "\","
+       << "\"backupPath\":\"" << EscapeJson(beforePath) << "\","
+       << "\"verifiedPath\":\"" << EscapeJson(verifiedPath) << "\","
+       << "\"livePostVerify\":" << (livePostVerify ? "true" : "false") << ","
+       << "\"diffs\":[";
+    for (size_t i = 0; i < appliedDiffsJson.size(); i++) {
+        if (i > 0) ss << ",";
+        ss << appliedDiffsJson[i];
+    }
+    ss << "],\"steps\":[";
+    ss << "\"1. Önkoşul: Akü " << ((volt > 0.0) ? (std::to_string(volt).substr(0, 4) + "V") : "Kullanıcı Onaylı (>12.5V)") << " · RAM-SBL SHA-256 doğrulandı\",";
+    ss << "\"2. Normal modda mevcut D2 0xB9 0xFC (142 B) ve 0xB9 0xFB okundu\",";
+    ss << "\"3. CAN ağı Programlama Moduna alındı (0xFF 0x86) · HW=" << hwNo << " · PIN (0xBE -> 0xB9 0x00) açıldı\",";
+    ss << "\"4. RAM-SBL 0x1400 adresine yüklendi ve FCLKDIV=" << fclkBuf << ", FPROT=0xFF doğrulandı\",";
+    ss << "\"5. Canlı 1 KB Sektör 0 ($C000..$C3FF) okunup diske yedeklendi (_BEFORE.bin)\",";
+    ss << "\"6. Sektör 0 silindi (0xF8), " << wordsProgrammed << " kelime programlandı (0xDA), 8-bit Checksum " << oldCksBuf << " -> " << newCksBuf << "\",";
+    ss << "\"7. 1024-bayt Flash geri okuma ve yeniden başlatma sonrası canlı 0xB9 0xFC " << (livePostVerify ? "BİREBİR DOĞRULANDI" : "YENİDEN OTURUM BEKLENİYOR") << "\"";
+    ss << "],\"message\":\"Volvo P1 CEM CarConfig (PPAGE 0xFF Sektör 0) başarıyla güncellendi ve doğrulandı.\"}";
+    outJsonResp = ss.str();
+    return true;
+}
 
 // ============================================================================
 // Generalized RAM-SBL Memory Engine (DIM 0x51, CEM 0x50 HS-CAN, CEML 0x40 MS-CAN)
@@ -2483,19 +3200,35 @@ static std::vector<uint8_t> ParseHexPinBytes(const std::string& pinCode) {
 
 static bool GetSblTargetSpec(const std::string& key, SblEcuTargetSpec& outSpec) {
     if (key == "dim") {
-        outSpec = { "dim", "DIM_0x51", "DIM (0x51 · MS-CAN)", 0x51, true, false, false, 0x3000, 0x27, "", "" };
+        outSpec = {
+            "dim", "DIM_0x51", "DIM (0x51 · MS-CAN)", 0x51, true, false, false, 0x3000, 0x27,
+            "tools\\cem_sbl_dumper\\sbl\\SBL_HC12S_CAN0_3000.hex",
+            "977516DAA73CAB4DC84394A1798F564752C67E2E4A0CDE5E022CB14C81B61EDB"
+        };
         return true;
     }
     if (key == "cem_hs") {
-        outSpec = { "cem_hs", "CEM_HS_0x50", "CEM (0x50 · HS-CAN)", 0x50, false, true, true, 0x1400, 0x2B, "", "" };
+        outSpec = {
+            "cem_hs", "CEM_HS_0x50", "CEM (0x50 · HS-CAN)", 0x50, false, true, true, 0x1400, 0x2B,
+            "tools\\cem_sbl_dumper\\sbl\\SBL_HC12S9X_CAN4_1400.hex",
+            "17FA3FEEB404DB403B0D4E8DA32C6BA3D4FAC9904D0534A43D2400E276D51A14"
+        };
         return true;
     }
     if (key == "cem_ls") {
-        outSpec = { "cem_ls", "CEML_LS_0x40", "CEML (0x40 · MS-CAN)", 0x40, true, false, false, 0x1400, 0x13, "", "" };
+        outSpec = {
+            "cem_ls", "CEML_LS_0x40", "CEML (0x40 · MS-CAN)", 0x40, true, false, false, 0x1400, 0x13,
+            "tools\\cem_sbl_dumper\\sbl\\SBL_HC12S9X_CAN0_1400.hex",
+            "4FA6515CEDBF6D245255EAE185F50CE245FD4841D381BDF1CAEB1A6E6D34F256"
+        };
         return true;
     }
     if (key == "ecm_hs") {
-        outSpec = { "ecm_hs", "ECM_EDC16_0x11", "ECM (0x7A/0x11 · HS-CAN · EDC16C34)", 0x11, false, false, true, 0x0000, 0x00, "", "" };
+        outSpec = {
+            "ecm_hs", "ECM_EDC16_0x11", "ECM (0x7A/0x11 · HS-CAN · EDC16C34)", 0x11, false, false, true, 0x0000, 0x00,
+            "sbl_rw\\SBL_MPC562_EDC16_RW_7FC000.hex",
+            "158837B27742AB96E4E49972B01C209449FC72A504CEE7FDC7338717E76ADBC8"
+        };
         return true;
     }
     return false;
@@ -5155,6 +5888,2205 @@ struct SblOpenSessionInfo {
     std::string sblSha256;
 };
 
+static bool SblGetChecksumOnChan_Locked(unsigned long chan, unsigned long proto, uint8_t ecuId,
+                                        uint16_t endAddr16, uint8_t& outCks) {
+    uint8_t req[8] = { ecuId, 0xB4, 0x00, 0x00, (uint8_t)((endAddr16 >> 8) & 0xFF), (uint8_t)(endAddr16 & 0xFF), 0, 0 };
+    if (!TxPblSblDiag_Locked(chan, proto, req)) return false;
+    uint8_t rsp[8] = {0};
+    uint32_t rspCid = 0;
+    std::string seen;
+    if (!WaitPblSblFrameOnChan_Locked(chan, [ecuId](uint32_t, const uint8_t* d){
+            return d[0] == ecuId && d[1] == 0xB1;
+        }, rsp, rspCid, 2500, seen)) {
+        return false;
+    }
+    outCks = rsp[2];
+    return true;
+}
+
+static bool SblReadChunk_Locked(unsigned long chan, unsigned long proto, uint8_t ecuId,
+                                uint8_t memType, uint8_t pageNum, uint16_t addrStart,
+                                size_t chunkLen, std::vector<uint8_t>& outBytes, std::string& outErr) {
+    outErr.clear();
+    const size_t expectedPkts = (chunkLen + 4) / 5;
+    for (int attempt = 1; attempt <= 3; attempt++) {
+        outBytes.assign(chunkLen, 0xFF);
+        std::vector<bool> seen(expectedPkts, false);
+        size_t seenCount = 0;
+        DrainRxBufferOnChannel_Locked(chan);
+        const uint8_t req[8] = {
+            ecuId, 0xD0, memType, pageNum,
+            (uint8_t)((addrStart >> 8) & 0xFF), (uint8_t)(addrStart & 0xFF),
+            (uint8_t)((chunkLen >> 8) & 0xFF), (uint8_t)(chunkLen & 0xFF)
+        };
+        if (!TxPblSblDiag_Locked(chan, proto, req)) {
+            outErr = "0xD0 CAN gönderim hatası.";
+            continue;
+        }
+
+        bool pktErr = false;
+        auto pktDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(5000);
+        while (seenCount < expectedPkts && std::chrono::steady_clock::now() < pktDeadline) {
+            PASSTHRU_MSG rx[32];
+            unsigned long numRx = 32;
+            long st = g_vci.PassThruReadMsgs(chan, rx, &numRx, 35);
+            if ((st == STATUS_NOERROR || st == 0x09) && numRx > 0) {
+                for (unsigned long i = 0; i < numRx; i++) {
+                    if ((rx[i].RxStatus & 0x01UL) != 0 || rx[i].DataSize != 12) continue;
+                    uint32_t rxId = ((uint32_t)rx[i].Data[0] << 24) | ((uint32_t)rx[i].Data[1] << 16) |
+                                    ((uint32_t)rx[i].Data[2] << 8) | (uint32_t)rx[i].Data[3];
+                    if (rxId == 0x000FFFFE) continue;
+                    const uint8_t* d = &rx[i].Data[4];
+                    if (d[0] >= 0xA9 && d[0] <= 0xAD) {
+                        size_t rxlen = (size_t)(d[0] - 0xA8);
+                        size_t pktNo = ((size_t)d[1] << 8) | d[2];
+                        size_t off = pktNo * 5;
+                        if (pktNo >= expectedPkts || off + rxlen > chunkLen) {
+                            pktErr = true;
+                            break;
+                        }
+                        memcpy(&outBytes[off], &d[3], rxlen);
+                        if (!seen[pktNo]) {
+                            seen[pktNo] = true;
+                            seenCount++;
+                        }
+                        pktDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(2500);
+                    }
+                }
+                if (pktErr) break;
+            }
+        }
+        if (pktErr || seenCount != expectedPkts) {
+            char eb[96];
+            sprintf(eb, "Paket kaybı/zaman aşımı (page=0x%02X @0x%04X, %u/%u paket).",
+                    pageNum, addrStart, (unsigned)seenCount, (unsigned)expectedPkts);
+            outErr = eb;
+            continue;
+        }
+        uint32_t calcSum = 0;
+        for (size_t i = 0; i < chunkLen; i++) calcSum += outBytes[i];
+        uint8_t sblCks = 0;
+        uint16_t endAddr = (uint16_t)((addrStart + chunkLen) & 0xFFFFU);
+        if (SblGetChecksumOnChan_Locked(chan, proto, ecuId, endAddr, sblCks) && ((calcSum & 0xFF) == sblCks)) {
+            return true;
+        }
+        char cb[96];
+        sprintf(cb, "Checksum uyuşmazlığı (page=0x%02X @0x%04X, SBL=0x%02X, yerel=0x%02X).",
+                pageNum, addrStart, sblCks, (unsigned)(calcSum & 0xFF));
+        outErr = cb;
+    }
+    return false;
+}
+
+static bool EnterDualCanProgMode_Locked(unsigned long targetChan,
+                                        int progStartPct,
+                                        MultiBusSblCleanupGuard& cleanupGuard,
+                                        std::string& outErr) {
+    cleanupGuard.Begin();
+    cleanupGuard.progModeEntered = true;
+
+    AppendSblJobLog("[PROG] HS+MS CAN ağı Programlama Moduna alınıyor (0xFF 0x86, ~5 sn)...", progStartPct, "ProgMode");
+    DrainRxBufferOnChannel_Locked(g_vci.channelHsCan);
+    if (g_vci.hasMsCan && g_vci.channelMsCan) DrainRxBufferOnChannel_Locked(g_vci.channelMsCan);
+
+    const uint8_t progReq[8] = { 0xFF, 0x86, 0, 0, 0, 0, 0, 0 };
+    int txOk = 0;
+    auto progEnd = std::chrono::steady_clock::now() + std::chrono::milliseconds(5000);
+    while (std::chrono::steady_clock::now() < progEnd) {
+        auto tickStart = std::chrono::steady_clock::now();
+        if (TxPblSblDiag_Locked(g_vci.channelHsCan, g_vci.hsProtocol, progReq)) txOk++;
+        if (g_vci.hasMsCan && g_vci.channelMsCan) {
+            if (TxPblSblDiag_Locked(g_vci.channelMsCan, g_vci.msProtocol, progReq)) txOk++;
+        }
+        auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - tickStart).count();
+        if (elapsed < 5) std::this_thread::sleep_for(std::chrono::milliseconds(5 - elapsed));
+    }
+    if (txOk == 0) {
+        outErr = "Programlama modu (0xFF 0x86) CAN iletimi başarısız oldu.";
+        return false;
+    }
+
+    auto quietStart = std::chrono::steady_clock::now();
+    auto silenceDeadline = quietStart + std::chrono::milliseconds(5000);
+    while (std::chrono::steady_clock::now() < silenceDeadline) {
+        PASSTHRU_MSG rx[32];
+        unsigned long n = 32;
+        bool gotOtherTraffic = false;
+        if (g_vci.PassThruReadMsgs(targetChan, rx, &n, 20) == STATUS_NOERROR && n > 0) {
+            for (unsigned long i = 0; i < n; i++) {
+                if ((rx[i].RxStatus & 0x01UL) == 0) {
+                    gotOtherTraffic = true;
+                    break;
+                }
+            }
+        }
+        if (gotOtherTraffic) quietStart = std::chrono::steady_clock::now();
+        else if (std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - quietStart).count() >= 250) {
+            break;
+        }
+    }
+    DrainRxBufferOnChannel_Locked(targetChan);
+    return true;
+}
+
+static void UpdateSblJobHwFields(const SblOpenSessionInfo& info) {
+    std::lock_guard<std::mutex> jlk(g_sblJobMutex);
+    char bPart[12], bM0[8], bM1[8], bFp[8], bEp[8], bFc[8], bEc[8];
+    sprintf(bPart, "0x%04X", info.partId);
+    sprintf(bM0, "0x%02X", info.memsiz0);
+    sprintf(bM1, "0x%02X", info.memsiz1);
+    sprintf(bFp, "0x%02X", info.fprot);
+    sprintf(bEp, "0x%02X", info.eprot);
+    sprintf(bFc, "0x%02X", info.fclkdiv);
+    sprintf(bEc, "0x%02X", info.eclkdiv);
+    g_sblJob.hwNo = info.hwNo;
+    g_sblJob.chip = info.chip.name;
+    g_sblJob.partId = bPart;
+    g_sblJob.memsiz0 = bM0;
+    g_sblJob.memsiz1 = bM1;
+    g_sblJob.fprot = bFp;
+    g_sblJob.eprot = bEp;
+    g_sblJob.fclkdiv = bFc;
+    g_sblJob.eclkdiv = bEc;
+}
+
+static bool SblSessionOpen_Locked(const SblEcuTargetSpec& spec,
+                                  const std::vector<uint8_t>& pinBytes,
+                                  bool configureWriteClock,
+                                  bool isFlashWrite,
+                                  MultiBusSblCleanupGuard& cleanupGuard,
+                                  SblOpenSessionInfo& outInfo,
+                                  int progStartPct,
+                                  int progEndPct,
+                                  std::string& outErr) {
+    outErr.clear();
+    unsigned long chan = spec.useMsCan ? g_vci.channelMsCan : g_vci.channelHsCan;
+    unsigned long proto = spec.useMsCan ? g_vci.msProtocol : g_vci.hsProtocol;
+    if (!chan) {
+        outErr = spec.useMsCan ? "MS-CAN (125 kbps, Pin 3/11) kanalı bu adaptörde aktif değil."
+                               : "HS-CAN (500 kbps) kanalı açık değil.";
+        return false;
+    }
+
+    std::vector<std::pair<uint16_t, std::vector<uint8_t>>> sblRecords;
+    if (!LoadAndVerifySblHexFile(spec.sblRelPath, spec.sblSha256, sblRecords, outInfo.sblSha256, outErr)) {
+        return false;
+    }
+
+    if (!EnterDualCanProgMode_Locked(chan, progStartPct, cleanupGuard, outErr)) {
+        return false;
+    }
+
+    uint8_t rsp[8] = {0};
+    uint32_t rspCid = 0;
+    std::string seenSummary;
+    uint8_t ecuId = spec.ecuId;
+
+    if (spec.needsPin) {
+        if (pinBytes.size() != 6) {
+            outErr = "SECURITY_ACCESS_DENIED: CEM 0x50 için 6-byte (12 hex) PIN gereklidir.";
+            return false;
+        }
+        AppendSblJobLog("[PIN] CEM 0x50 PBL PIN doğrulanıyor (0xBE -> 0xB9)...", progStartPct + 3, "PIN Doğrulama");
+        uint8_t pinReq[8] = { ecuId, 0xBE, pinBytes[0], pinBytes[1], pinBytes[2], pinBytes[3], pinBytes[4], pinBytes[5] };
+        DrainRxBufferOnChannel_Locked(chan);
+        if (!TxPblSblDiag_Locked(chan, proto, pinReq) ||
+            !WaitPblSblFrameOnChan_Locked(chan, [ecuId](uint32_t, const uint8_t* d){ return d[0] == ecuId && d[1] == 0xB9; }, rsp, rspCid, 2000, seenSummary)) {
+            outErr = "ECU PBL PIN doğrulama yanıtı alınamadı (0xBE -> 0xB9)" + (seenSummary.empty() ? "." : (" [" + seenSummary + "]."));
+            return false;
+        }
+        if (rsp[2] != 0x00) {
+            outErr = "SECURITY_ACCESS_DENIED: CEM 0x50 PIN kodunu reddetti (0xB9 != 0x00).";
+            return false;
+        }
+    }
+
+    const uint8_t hwReq[8] = { ecuId, 0x88, 0, 0, 0, 0, 0, 0 };
+    DrainRxBufferOnChannel_Locked(chan);
+    if (!TxPblSblDiag_Locked(chan, proto, hwReq) ||
+        !WaitPblSblFrameOnChan_Locked(chan, [ecuId](uint32_t, const uint8_t* d){ return d[0] == ecuId && d[1] == 0x8E; }, rsp, rspCid, 2000, seenSummary)) {
+        outErr = spec.displayName + " PBL donanım numarası (0x88 -> 0x8E) yanıt vermedi" + (seenSummary.empty() ? "." : (" [" + seenSummary + "]."));
+        return false;
+    }
+    char hwBuf[16];
+    sprintf(hwBuf, "%02X%02X%02X%02X%02X%02X", rsp[2], rsp[3], rsp[4], rsp[5], rsp[6], rsp[7]);
+    outInfo.hwNo = hwBuf;
+    if (!LookupSblHwProfile(spec.key, outInfo.hwNo, outInfo.hwProfile)) {
+        outErr = "Desteklenmeyen " + spec.displayName + " donanım numarası (" + outInfo.hwNo + "). Güvenlik beyaz listesinde yok.";
+        return false;
+    }
+    if (!GetSblChipProfile(outInfo.hwProfile.chipName, outInfo.chip)) {
+        outErr = "Tanımsız MCU profili: " + outInfo.hwProfile.chipName;
+        return false;
+    }
+    AppendSblJobLog("[ID] HW=" + outInfo.hwNo + " · MCU=" + outInfo.chip.name, progStartPct + 5, "PBL Kimlik");
+
+    const uint8_t pblStartReq[8] = { ecuId, 0xC0, 0, 0, 0, 0, 0, 0 };
+    DrainRxBufferOnChannel_Locked(chan);
+    if (!TxPblSblDiag_Locked(chan, proto, pblStartReq) ||
+        !WaitPblSblFrameOnChan_Locked(chan, [ecuId](uint32_t, const uint8_t* d){ return d[0] == ecuId && d[1] == 0xC6; }, rsp, rspCid, 2000, seenSummary)) {
+        outErr = spec.displayName + " PBL başlatılamadı (0xC0 -> 0xC6).";
+        return false;
+    }
+
+    auto jumpAddr = [&](uint16_t addr16) -> bool {
+        uint8_t req[8] = { ecuId, 0x9C, 0x00, 0x00, (uint8_t)((addr16 >> 8) & 0xFF), (uint8_t)(addr16 & 0xFF), 0, 0 };
+        DrainRxBufferOnChannel_Locked(chan);
+        return TxPblSblDiag_Locked(chan, proto, req) &&
+               WaitPblSblFrameOnChan_Locked(chan, [ecuId](uint32_t, const uint8_t* d){ return d[0] == ecuId && d[1] == 0x9C; }, rsp, rspCid, 2000, seenSummary);
+    };
+
+    AppendSblJobLog("[SBL] RAM 0x" + ([&](){ char b[8]; sprintf(b, "%04X", spec.startAddr); return std::string(b); })() + " adresine SBL yükleniyor...", progStartPct + 8, "SBL Yükleme");
+    if (!jumpAddr(spec.startAddr)) {
+        outErr = "SBL başlangıç adresine geçilemedi.";
+        return false;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+
+    for (size_t r = 0; r < sblRecords.size(); r++) {
+        uint16_t recAddr = sblRecords[r].first;
+        const std::vector<uint8_t>& recData = sblRecords[r].second;
+        if (!jumpAddr(recAddr)) {
+            outErr = "SBL RAM adres ayarı başarısız (kayıt " + std::to_string(r + 1) + ").";
+            return false;
+        }
+        uint8_t cks = 0;
+        for (size_t pos = 0; pos < recData.size(); pos += 6) {
+            size_t len = ((recData.size() - pos) < 6) ? (recData.size() - pos) : 6;
+            for (size_t k = 0; k < len; k++) cks = PblAddChecksum(cks, recData[pos + k]);
+            uint8_t fr[8] = { ecuId, (uint8_t)((len == 6) ? 0xAE : (0xA8 + len)), 0, 0, 0, 0, 0, 0 };
+            for (size_t k = 0; k < len; k++) fr[2 + k] = recData[pos + k];
+            if (!TxPblSblDiag_Locked(chan, proto, fr)) {
+                outErr = "SBL RAM aktarım hatası.";
+                return false;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(6));
+        }
+        if (spec.useUploadCks) {
+            DrainRxBufferOnChannel_Locked(chan);
+            uint16_t endAddr = (uint16_t)((recAddr + recData.size()) & 0xFFFFU);
+            uint8_t ecuCks = 0;
+            if (!SblGetChecksumOnChan_Locked(chan, proto, ecuId, endAddr, ecuCks) || ecuCks != cks) {
+                outErr = "SBL yükleme checksum hatası (kayıt " + std::to_string(r + 1) + ").";
+                return false;
+            }
+        }
+    }
+    if (!jumpAddr(spec.startAddr)) {
+        outErr = "SBL çalıştırma adresi ayarlanamadı.";
+        return false;
+    }
+
+    const uint8_t sblGo[8] = { ecuId, 0xA0, 0, 0, 0, 0, 0, 0 };
+    DrainRxBufferOnChannel_Locked(chan);
+    if (!TxPblSblDiag_Locked(chan, proto, sblGo) ||
+        !WaitPblSblFrameOnChan_Locked(chan, [ecuId](uint32_t, const uint8_t* d){ return d[0] == ecuId && d[1] == 0xA0; }, rsp, rspCid, 2000, seenSummary)) {
+        outErr = "RAM-SBL başlatma komutu (0xA0) yanıt vermedi.";
+        return false;
+    }
+    if (!WaitPblSblFrameOnChan_Locked(chan, [](uint32_t, const uint8_t* d){ return d[0] == 0xFF && d[1] == 0xAF && d[2] == 0x01; }, rsp, rspCid, 5000, seenSummary)) {
+        outErr = "RAM-SBL canlılık bildirimi (0xFF 0xAF 0x01) alınamadı.";
+        return false;
+    }
+    cleanupGuard.sblStarted = true;
+    outInfo.partId = (uint16_t)(((uint16_t)rsp[3] << 8) | rsp[4]);
+    outInfo.memsiz0 = rsp[5];
+    outInfo.memsiz1 = rsp[6];
+
+    bool partMatched = false;
+    for (size_t i = 0; i < outInfo.hwProfile.expectedPartIds.size(); i++) {
+        if (outInfo.hwProfile.expectedPartIds[i] == outInfo.partId) { partMatched = true; break; }
+    }
+    if (!partMatched) {
+        char pb[16]; sprintf(pb, "0x%04X", outInfo.partId);
+        outErr = "Beklenmeyen MCU PartID: " + std::string(pb) + " (HW=" + outInfo.hwNo + ").";
+        return false;
+    }
+
+    uint8_t clkVal = configureWriteClock ? spec.writeClkDiv : 0x00;
+    const uint8_t cfgReq[8] = { ecuId, 0xCC, clkVal, clkVal, 0, 0, 0, 0 };
+    DrainRxBufferOnChannel_Locked(chan);
+    if (!TxPblSblDiag_Locked(chan, proto, cfgReq) ||
+        !WaitPblSblFrameOnChan_Locked(chan, [ecuId](uint32_t, const uint8_t* d){ return d[0] == ecuId && d[1] == 0xAF && d[2] == 0x02; }, rsp, rspCid, 3000, seenSummary)) {
+        outErr = "SBL yapılandırma yanıtı (0xCC -> 0xAF 0x02) alınamadı.";
+        return false;
+    }
+    outInfo.fclkdiv = rsp[4];
+    outInfo.eclkdiv = rsp[5];
+    outInfo.fprot = rsp[6];
+    outInfo.eprot = rsp[7];
+
+    UpdateSblJobHwFields(outInfo);
+
+    char cfgMsg[128];
+    sprintf(cfgMsg, "[SBL-OK] PartID=0x%04X FPROT=0x%02X EPROT=0x%02X FCLKDIV=0x%02X ECLKDIV=0x%02X",
+            outInfo.partId, outInfo.fprot, outInfo.eprot, outInfo.fclkdiv, outInfo.eclkdiv);
+    AppendSblJobLog(cfgMsg, progEndPct, "SBL Hazır");
+
+    if (configureWriteClock) {
+        if (!isFlashWrite) {
+            if (outInfo.eprot != 0xFF || (outInfo.eclkdiv & 0x80) == 0 ||
+                (outInfo.eclkdiv & 0x3F) < 0x10 || (outInfo.eclkdiv & 0x3F) > 0x2F) {
+                char eb[128];
+                sprintf(eb, "Güvensiz EEPROM yazma yapılandırması (EPROT=0x%02X, ECLKDIV=0x%02X); yazma iptal edildi.",
+                        outInfo.eprot, outInfo.eclkdiv);
+                outErr = eb;
+                return false;
+            }
+        } else {
+            if ((outInfo.fprot != 0xFF && outInfo.fprot != 0xC7) || (outInfo.fclkdiv & 0x80) == 0 ||
+                (outInfo.fclkdiv & 0x3F) < 0x10 || (outInfo.fclkdiv & 0x3F) > 0x2F) {
+                char eb[128];
+                sprintf(eb, "Güvensiz Flash yazma yapılandırması (FPROT=0x%02X, FCLKDIV=0x%02X); yazma iptal edildi.",
+                        outInfo.fprot, outInfo.fclkdiv);
+                outErr = eb;
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+static bool SblReadMemory_Locked(unsigned long chan, unsigned long proto, uint8_t ecuId,
+                                 const SblChipProfile& chip, bool isFlash,
+                                 std::vector<uint8_t>& outData, int progStartPct, int progEndPct,
+                                 int& outPageCount, std::string& outErr) {
+    outData.clear();
+    outErr.clear();
+    outPageCount = 0;
+
+    size_t expectedTotal = 0;
+    std::vector<SblMemRegion> regions = GetChipRegions(chip, isFlash, expectedTotal);
+    const uint16_t chunkSize = isFlash ? 2048 : 1024;
+    const uint8_t memType = isFlash ? 0x00 : 0x01;
+
+    int totalChunks = 0;
+    for (size_t r = 0; r < regions.size(); r++) {
+        totalChunks += regions[r].pageCount * (regions[r].pageSize / chunkSize);
+        outPageCount += regions[r].pageCount;
+    }
+
+    outData.reserve(expectedTotal);
+    int chunkIdx = 0;
+    for (size_t r = 0; r < regions.size(); r++) {
+        const SblMemRegion& reg = regions[r];
+        for (int p = 0; p < reg.pageCount; p++) {
+            uint8_t pageNum = (uint8_t)(reg.pageStart + p);
+            for (uint16_t off = 0; off < reg.pageSize; off += chunkSize) {
+                uint16_t addr = (uint16_t)(reg.addrStart + off);
+                std::vector<uint8_t> chunk;
+                if (!SblReadChunk_Locked(chan, proto, ecuId, memType, pageNum, addr, chunkSize, chunk, outErr)) {
+                    return false;
+                }
+                outData.insert(outData.end(), chunk.begin(), chunk.end());
+                chunkIdx++;
+                int pct = progStartPct + ((totalChunks > 0) ? ((chunkIdx * (progEndPct - progStartPct)) / totalChunks) : 0);
+                if (!isFlash || off == 0 || chunkIdx == totalChunks) {
+                    char lb[96];
+                    sprintf(lb, "[OKUMA-%s] Sayfa 0x%02X @0x%04X (%d/%d blok) OK",
+                            isFlash ? "FLASH" : "EEPROM", pageNum, addr, chunkIdx, totalChunks);
+                    AppendSblJobLog(lb, pct, isFlash ? "Flash Okunuyor" : "EEPROM Okunuyor");
+                } else {
+                    AppendSblJobLog("", pct, "Flash Okunuyor");
+                }
+            }
+        }
+    }
+
+    if (outData.size() != expectedTotal) {
+        outErr = "Okunan bellek boyutu beklenenle eşleşmiyor.";
+        return false;
+    }
+    return true;
+}
+
+static bool EcmSblSessionOpen_Locked(const SblEcuTargetSpec& spec,
+                                     MultiBusSblCleanupGuard& cleanupGuard,
+                                     SblOpenSessionInfo& outInfo,
+                                     uint8_t& outActiveEcuId,
+                                     int progStartPct,
+                                     int progEndPct,
+                                     std::string& outErr) {
+    outErr.clear();
+    outActiveEcuId = spec.ecuId;
+    unsigned long chan = g_vci.channelHsCan;
+    unsigned long proto = g_vci.hsProtocol;
+    if (!chan) {
+        outErr = "HS-CAN (500 kbps) kanalı açık değil.";
+        return false;
+    }
+
+    const uint32_t sblBase32 = 0x007FC000U;
+    std::vector<std::pair<uint32_t, std::vector<uint8_t>>> sblRecords;
+    if (!LoadAndVerifySblHexFile32(spec.sblRelPath, spec.sblSha256, sblBase32, 0x007FFBFFU,
+                                   sblRecords, outInfo.sblSha256, outErr)) {
+        return false;
+    }
+
+    std::vector<uint8_t> flatSbl;
+    for (size_t i = 0; i < sblRecords.size(); i++) {
+        if (sblRecords[i].first != sblBase32 + (uint32_t)flatSbl.size()) {
+            outErr = "ECM SBL HEX kayıtları bitişik değil (0x007FC000).";
+            return false;
+        }
+        flatSbl.insert(flatSbl.end(), sblRecords[i].second.begin(), sblRecords[i].second.end());
+    }
+    if (flatSbl.empty() || sblBase32 + flatSbl.size() > 0x007FFC00U) {
+        outErr = "ECM SBL boyutu geçersiz.";
+        return false;
+    }
+
+    if (!EnterDualCanProgMode_Locked(chan, progStartPct, cleanupGuard, outErr)) {
+        return false;
+    }
+
+    uint8_t rsp[8] = {0};
+    uint32_t rspCid = 0;
+    std::string seenSummary;
+    uint8_t activeId = 0;
+    const uint8_t probeIds[2] = { 0x11, 0x7A };
+    for (int p = 0; p < 2; p++) {
+        uint8_t nid = probeIds[p];
+        const uint8_t hwReq[8] = { nid, 0x88, 0, 0, 0, 0, 0, 0 };
+        DrainRxBufferOnChannel_Locked(chan);
+        if (TxPblSblDiag_Locked(chan, proto, hwReq) &&
+            WaitPblSblFrameOnChan_Locked(chan, [nid](uint32_t, const uint8_t* d){ return d[0] == nid && d[1] == 0x8E; },
+                                         rsp, rspCid, 1200, seenSummary)) {
+            activeId = nid;
+            break;
+        }
+    }
+    if (activeId == 0) {
+        outErr = "ECM PBL donanım numarası (0x11 / 0x7A -> 0x88/0x8E) yanıt vermedi" +
+                 (seenSummary.empty() ? "." : (" [" + seenSummary + "]."));
+        return false;
+    }
+
+    outActiveEcuId = activeId;
+    cleanupGuard.targetEcuId = activeId;
+
+    char hwBuf[16];
+    sprintf(hwBuf, "%02X%02X%02X%02X%02X%02X", rsp[2], rsp[3], rsp[4], rsp[5], rsp[6], rsp[7]);
+    outInfo.hwNo = hwBuf;
+    if (!LookupSblHwProfile(spec.key, outInfo.hwNo, outInfo.hwProfile)) {
+        outErr = "Desteklenmeyen ECM donanım numarası (" + outInfo.hwNo + ").";
+        return false;
+    }
+    if (!GetSblChipProfile(outInfo.hwProfile.chipName, outInfo.chip)) {
+        outErr = "Tanımsız ECM MCU profili: " + outInfo.hwProfile.chipName;
+        return false;
+    }
+    {
+        char idMsg[128];
+        sprintf(idMsg, "[ID] ECM Node=0x%02X · HW=%s · MCU=%s", activeId, outInfo.hwNo.c_str(), outInfo.chip.name.c_str());
+        AppendSblJobLog(idMsg, progStartPct + 5, "ECM Kimlik");
+    }
+
+    const uint8_t pblStartReq[8] = { activeId, 0xC0, 0, 0, 0, 0, 0, 0 };
+    DrainRxBufferOnChannel_Locked(chan);
+    if (!TxPblSblDiag_Locked(chan, proto, pblStartReq) ||
+        !WaitPblSblFrameOnChan_Locked(chan, [activeId](uint32_t, const uint8_t* d){ return d[0] == activeId && d[1] == 0xC6; },
+                                      rsp, rspCid, 2000, seenSummary)) {
+        outErr = "ECM PBL başlatılamadı (0xC0 -> 0xC6)" + (seenSummary.empty() ? "." : (" [" + seenSummary + "]."));
+        return false;
+    }
+
+    // Set 32-bit SRAM load address ONCE (CBOOT 0x01D310 copies curr_addr -> write_ptr once when flag & 0x04 == 0)
+    AppendSblJobLog("[SBL] PowerPC SRAM 0x007FC000 adresine BOOT-Kilitli RW SBL yükleniyor (" + std::to_string(flatSbl.size()) + " B)...",
+                    progStartPct + 8, "SBL Yükleme");
+    const uint8_t setAddr32Req[8] = {
+        activeId, 0x9C,
+        (uint8_t)((sblBase32 >> 24) & 0xFF), (uint8_t)((sblBase32 >> 16) & 0xFF),
+        (uint8_t)((sblBase32 >> 8) & 0xFF),  (uint8_t)(sblBase32 & 0xFF),
+        0, 0
+    };
+    DrainRxBufferOnChannel_Locked(chan);
+    if (!TxPblSblDiag_Locked(chan, proto, setAddr32Req) ||
+        !WaitPblSblFrameOnChan_Locked(chan, [activeId](uint32_t, const uint8_t* d){ return d[0] == activeId && d[1] == 0x9C; },
+                                      rsp, rspCid, 2000, seenSummary)) {
+        outErr = "ECM SBL SRAM adresi (0x9C -> 0x007FC000) ayarlanamadı.";
+        return false;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+
+    uint8_t cks = 0;
+    for (size_t pos = 0; pos < flatSbl.size(); pos += 6) {
+        size_t len = ((flatSbl.size() - pos) < 6) ? (flatSbl.size() - pos) : 6;
+        for (size_t k = 0; k < len; k++) cks = PblAddChecksum(cks, flatSbl[pos + k]);
+        uint8_t fr[8] = { activeId, (uint8_t)((len == 6) ? 0xAE : (0xA8 + len)), 0, 0, 0, 0, 0, 0 };
+        for (size_t k = 0; k < len; k++) fr[2 + k] = flatSbl[pos + k];
+        if (!TxPblSblDiag_Locked(chan, proto, fr)) {
+            outErr = "ECM SBL SRAM aktarım hatası.";
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+
+    uint32_t endAddr32 = sblBase32 + (uint32_t)flatSbl.size();
+    const uint8_t cksReq32[8] = {
+        activeId, 0xB4,
+        (uint8_t)((endAddr32 >> 24) & 0xFF), (uint8_t)((endAddr32 >> 16) & 0xFF),
+        (uint8_t)((endAddr32 >> 8) & 0xFF),  (uint8_t)(endAddr32 & 0xFF),
+        0, 0
+    };
+    DrainRxBufferOnChannel_Locked(chan);
+    if (!TxPblSblDiag_Locked(chan, proto, cksReq32) ||
+        !WaitPblSblFrameOnChan_Locked(chan, [activeId](uint32_t, const uint8_t* d){ return d[0] == activeId && d[1] == 0xB1; },
+                                      rsp, rspCid, 2500, seenSummary)) {
+        outErr = "ECM SBL yükleme checksum yanıtı (0xB4 -> 0xB1) alınamadı.";
+        return false;
+    }
+    if (rsp[2] != cks) {
+        char eb[128];
+        sprintf(eb, "ECM SBL yükleme checksum uyuşmazlığı: beklenen=0x%02X, ECU=0x%02X.", cks, rsp[2]);
+        outErr = eb;
+        return false;
+    }
+
+    const uint8_t sblGo[8] = { activeId, 0xA0, 0, 0, 0, 0, 0, 0 };
+    DrainRxBufferOnChannel_Locked(chan);
+    if (!TxPblSblDiag_Locked(chan, proto, sblGo) ||
+        !WaitPblSblFrameOnChan_Locked(chan, [activeId](uint32_t, const uint8_t* d){ return d[0] == activeId && d[1] == 0xA0; },
+                                      rsp, rspCid, 2000, seenSummary)) {
+        outErr = "ECM RAM-SBL başlatma komutu (0xA0) yanıt vermedi.";
+        return false;
+    }
+    if (!WaitPblSblFrameOnChan_Locked(chan, [](uint32_t, const uint8_t* d){ return d[0] == 0xFF && d[1] == 0xAF && d[2] == 0x01; },
+                                      rsp, rspCid, 3000, seenSummary)) {
+        outErr = "ECM RAM-SBL canlılık bildirimi (0xFF 0xAF 0x01) alınamadı.";
+        return false;
+    }
+    cleanupGuard.sblStarted = true;
+    outInfo.partId = (uint16_t)(((uint16_t)rsp[3] << 8) | rsp[4]);
+    outInfo.memsiz0 = rsp[5];
+    outInfo.memsiz1 = rsp[6];
+
+    uint8_t pidHi = (uint8_t)((outInfo.partId >> 8) & 0xFFU);
+    if (pidHi != 0x35 && pidHi != 0x36) {
+        char pb[96];
+        sprintf(pb, "Beklenmeyen PowerPC PartID: 0x%04X (beklenen MPC561-564: 0x35xx / 0x36xx).", outInfo.partId);
+        outErr = pb;
+        return false;
+    }
+
+    const uint8_t cfgReq[8] = { activeId, 0xCC, 0, 0, 0, 0, 0, 0 };
+    DrainRxBufferOnChannel_Locked(chan);
+    if (!TxPblSblDiag_Locked(chan, proto, cfgReq) ||
+        !WaitPblSblFrameOnChan_Locked(chan, [activeId](uint32_t, const uint8_t* d){ return d[0] == activeId && d[1] == 0xAF && d[2] == 0x02; },
+                                      rsp, rspCid, 2000, seenSummary)) {
+        outErr = "ECM SBL yapılandırma yanıtı (0xCC -> 0xAF 0x02) alınamadı.";
+        return false;
+    }
+    outInfo.fclkdiv = rsp[4];
+    outInfo.eclkdiv = rsp[5];
+    outInfo.fprot = rsp[6];
+    outInfo.eprot = rsp[7];
+
+    UpdateSblJobHwFields(outInfo);
+    char cfgMsg[128];
+    sprintf(cfgMsg, "[SBL-OK] ECM Korumalı RW SBL Hazır · Node=0x%02X · PartID=0x%04X · BOOT-LOCK=0x000000..0x03FFFF",
+            activeId, outInfo.partId);
+    AppendSblJobLog(cfgMsg, progEndPct, "ECM SBL Hazır");
+    return true;
+}
+
+static bool EcmSblReadLinear_Locked(unsigned long chan,
+                                    unsigned long proto,
+                                    uint8_t activeEcuId,
+                                    uint32_t startAddr32,
+                                    uint32_t totalBytes,
+                                    std::vector<uint8_t>& outData,
+                                    int progStartPct,
+                                    int progEndPct,
+                                    int& outBlockCount,
+                                    std::string& outErr) {
+    outData.clear();
+    outErr.clear();
+    const uint32_t blockSize = 512U;
+    const size_t expectedPkts = 74U;
+    bool inFlash = ((uint64_t)startAddr32 + (uint64_t)totalBytes <= 0x00200000ULL);
+    bool inSram = (startAddr32 >= 0x007FC000U && (uint64_t)startAddr32 + (uint64_t)totalBytes <= 0x007FD800ULL);
+    if (totalBytes == 0 || (totalBytes % blockSize) != 0 || (!inFlash && !inSram)) {
+        outErr = "Geçersiz ECM doğrusal okuma aralığı.";
+        return false;
+    }
+
+    int totalBlocks = (int)(totalBytes / blockSize);
+    outBlockCount = totalBlocks;
+    outData.reserve(totalBytes);
+
+    for (int blk = 0; blk < totalBlocks; blk++) {
+        uint32_t addr = startAddr32 + (uint32_t)blk * blockSize;
+        uint8_t blockBuf[512];
+        bool blkOk = false;
+
+        for (int attempt = 1; attempt <= 4 && !blkOk; attempt++) {
+            uint8_t paceTicks = (attempt == 1) ? 0 : ((attempt == 2) ? 16 : 40);
+            DrainRxBufferOnChannel_Locked(chan);
+            const uint8_t req[8] = {
+                activeEcuId, 0xD2,
+                (uint8_t)((addr >> 16) & 0xFF), (uint8_t)((addr >> 8) & 0xFF), (uint8_t)(addr & 0xFF),
+                0x02, 0x00, paceTicks
+            };
+            if (!TxPblSblDiag_Locked(chan, proto, req)) {
+                outErr = "ECM 0xD2 CAN gönderim hatası.";
+                continue;
+            }
+
+            bool seen[74] = {false};
+            size_t seenCount = 0;
+            bool gotTrailer = false;
+            uint8_t trailer[8] = {0};
+            bool errAbort = false;
+            auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(4000);
+
+            while (std::chrono::steady_clock::now() < deadline) {
+                PASSTHRU_MSG rx[64];
+                unsigned long numRx = 64;
+                long st = g_vci.PassThruReadMsgs(chan, rx, &numRx, 30);
+                if ((st == STATUS_NOERROR || st == 0x09) && numRx > 0) {
+                    for (unsigned long i = 0; i < numRx; i++) {
+                        if ((rx[i].RxStatus & 0x01UL) != 0 || rx[i].DataSize != 12) continue;
+                        uint32_t rxId = ((uint32_t)rx[i].Data[0] << 24) | ((uint32_t)rx[i].Data[1] << 16) |
+                                        ((uint32_t)rx[i].Data[2] << 8) | (uint32_t)rx[i].Data[3];
+                        if (rxId == 0x000FFFFE) continue;
+                        const uint8_t* d = &rx[i].Data[4];
+                        if (d[0] == activeEcuId && d[1] == 0xA9) {
+                            char eb[96];
+                            sprintf(eb, "ECM SBL okuma sınırı hatası (0xA9 0x%02X @0x%06X).", d[2], addr);
+                            outErr = eb;
+                            return false;
+                        }
+                        if (d[0] >= 0x80 && d[0] < (uint8_t)(0x80 + expectedPkts)) {
+                            size_t seq = (size_t)(d[0] - 0x80U);
+                            size_t copyOff = seq * 7U;
+                            size_t copyLen = (blockSize - copyOff < 7U) ? (blockSize - copyOff) : 7U;
+                            memcpy(&blockBuf[copyOff], &d[1], copyLen);
+                            if (!seen[seq]) {
+                                seen[seq] = true;
+                                seenCount++;
+                            }
+                            deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(2000);
+                        } else if (d[0] == activeEcuId && d[1] == 0xB1) {
+                            memcpy(trailer, d, 8);
+                            gotTrailer = true;
+                            deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(2000);
+                        }
+                    }
+                }
+                if (seenCount == expectedPkts && gotTrailer) {
+                    uint16_t expCrc = CalcCrc16Ccitt(blockBuf, blockSize);
+                    uint16_t gotCrc = (uint16_t)(((uint16_t)trailer[2] << 8) | trailer[3]);
+                    uint32_t s8 = 0;
+                    for (size_t k = 0; k < blockSize; k++) s8 += blockBuf[k];
+                    if (trailer[5] == (uint8_t)expectedPkts && expCrc == gotCrc && (uint8_t)(s8 & 0xFFU) == trailer[4]) {
+                        blkOk = true;
+                    } else {
+                        char eb[128];
+                        sprintf(eb, "ECM CRC16/Sum8 uyuşmazlığı (@0x%06X: ECU=0x%04X/%02X, Yerel=0x%04X/%02X).",
+                                addr, gotCrc, trailer[4], expCrc, (unsigned)(s8 & 0xFFU));
+                        outErr = eb;
+                        errAbort = true;
+                    }
+                    break;
+                }
+            }
+
+            if (!blkOk && !errAbort) {
+                char eb[112];
+                sprintf(eb, "ECM blok okuma zaman aşımı (@0x%06X, %u/74 paket, trl=%d).",
+                        addr, (unsigned)seenCount, gotTrailer ? 1 : 0);
+                outErr = eb;
+            }
+        }
+
+        if (!blkOk) return false;
+        outData.insert(outData.end(), blockBuf, blockBuf + blockSize);
+
+        int pct = progStartPct + (((blk + 1) * (progEndPct - progStartPct)) / totalBlocks);
+        if (((blk + 1) % 64) == 0 || (blk + 1) == totalBlocks) {
+            uint32_t doneKb = ((uint32_t)(blk + 1) * blockSize) / 1024U;
+            uint32_t totKb = totalBytes / 1024U;
+            char lb[112];
+            sprintf(lb, "[OKUMA-ECM] 0x%06X / 0x%06X (%u KB / %u KB) CRC16 OK",
+                    addr + blockSize, startAddr32 + totalBytes, doneKb, totKb);
+            AppendSblJobLog(lb, pct, "ECM Flash Okunuyor");
+        } else {
+            AppendSblJobLog("", pct, "ECM Flash Okunuyor");
+        }
+    }
+    return outData.size() == totalBytes;
+}
+
+struct EcmFlashSectorSpan {
+    uint32_t addr = 0;
+    uint32_t size = 0;
+};
+
+struct EcmCfiGeometry {
+    bool valid = false;
+    uint8_t drvMode = 0;       // 0x01=Intel x32, 0x11=Intel dual-x16, 0x02=AMD x32, 0x12=AMD dual-x16
+    uint16_t cmdSet = 0;       // 0x0003=Intel/ST, 0x0002=AMD/Spansion
+    bool isDual16 = false;
+    uint32_t mfgWord = 0;
+    uint32_t devWord = 0;
+    uint32_t origBr0 = 0;
+    uint32_t origOr0 = 0;
+    uint32_t totalBytes = 0;
+    std::string chipSummary;
+    std::string regionSummary;
+    std::vector<EcmFlashSectorSpan> sectors;
+};
+
+static uint32_t ReadBe32At(const uint8_t* p) {
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+}
+
+static bool EcmQueryCfiAndGeometry_Locked(unsigned long chan,
+                                          unsigned long proto,
+                                          uint8_t activeEcuId,
+                                          EcmCfiGeometry& outGeo,
+                                          std::string& outErr) {
+    outGeo = EcmCfiGeometry();
+    outErr.clear();
+
+    const uint8_t ceReq[8] = { activeEcuId, 0xCE, 0, 0, 0, 0, 0, 0 };
+    uint8_t rsp[8] = {0};
+    uint32_t rspCid = 0;
+    std::string seen;
+    DrainRxBufferOnChannel_Locked(chan);
+    if (!TxPblSblDiag_Locked(chan, proto, ceReq) ||
+        !WaitPblSblFrameOnChan_Locked(chan, [activeEcuId](uint32_t, const uint8_t* d){
+            return d[0] == activeEcuId && d[1] == 0xCF;
+        }, rsp, rspCid, 3000, seen)) {
+        outErr = "ECM CFI sorgu komutu (0xCE -> 0xCF) yanıt vermedi.";
+        return false;
+    }
+
+    std::vector<uint8_t> snap;
+    int dummyBlk = 0;
+    if (!EcmSblReadLinear_Locked(chan, proto, activeEcuId, 0x007FD000U, 512U, snap, 18, 20, dummyBlk, outErr) ||
+        snap.size() != 512U) {
+        if (outErr.empty()) outErr = "ECM CFI 512B tanılama tamponu (0x007FD000) okunamadı.";
+        return false;
+    }
+
+    outGeo.origBr0 = ReadBe32At(&snap[0x1F0]);
+    outGeo.origOr0 = ReadBe32At(&snap[0x1F4]);
+    uint32_t wBefore = ReadBe32At(&snap[0x1F8]);
+    uint32_t wAfter  = ReadBe32At(&snap[0x1FC]);
+    uint32_t rawMfg  = ReadBe32At(&snap[0x180]);
+    uint32_t rawDev  = ReadBe32At(&snap[0x184]);
+    uint32_t mskMfg  = ReadBe32At(&snap[0x188]);
+    uint32_t mskDev  = ReadBe32At(&snap[0x18C]);
+    if (rsp[2] != 0 || wBefore != wAfter) {
+        char eb[220];
+        sprintf(eb, "ECM Flash imza/Read-Array doğrulaması başarısız (st=%u, before=0x%08X, after=0x%08X, mfg=0x%08X/0x%08X, dev=0x%08X/0x%08X, BR0=0x%08X).",
+                (unsigned)rsp[2], wBefore, wAfter, rawMfg, mskMfg, rawDev, mskDev, outGeo.origBr0);
+        outErr = eb;
+        return false;
+    }
+
+    // Bosch factory ST M58BW016DB/FB scrambled x32 bus signature (backup.FLS 0x03EB24..0x03EEC8)
+    if (rsp[3] == 'M' && rsp[4] == '5' && rsp[5] == '8' && rsp[6] == 0x21U &&
+        mskMfg == 0x00000008U && mskDev == 0x41030028U) {
+        outGeo.drvMode = 0x21U;
+        outGeo.cmdSet = 0x0003U;
+        outGeo.isDual16 = false;
+        outGeo.mfgWord = 0x0020U;
+        outGeo.devWord = 0x88CFU;
+        uint32_t curAddr = 0;
+        for (uint32_t k = 0; k < 8U; k++) {
+            outGeo.sectors.push_back({ curAddr, 8192U });
+            curAddr += 8192U;
+        }
+        for (uint32_t k = 0; k < 31U; k++) {
+            outGeo.sectors.push_back({ curAddr, 65536U });
+            curAddr += 65536U;
+        }
+        outGeo.totalBytes = curAddr;
+        outGeo.regionSummary = "8x8KB + 31x64KB";
+        char csBuf[256];
+        sprintf(csBuf, "ST M58BW016DB/FB x32 (Bosch Scrambled 0xC54000A8) · Mfg=0x0020 Dev=0x88CF · drvMode=0x21 · BR0=0x%08X · [8x8KB + 31x64KB]",
+                outGeo.origBr0);
+        outGeo.chipSummary = csBuf;
+        outGeo.valid = true;
+        return true;
+    }
+
+    bool p1LowQry  = (snap[0x43] == 'Q' && snap[0x47] == 'R' && snap[0x4B] == 'Y');
+    bool p1HighQry = (snap[0x41] == 'Q' && snap[0x45] == 'R' && snap[0x49] == 'Y');
+    bool p2LowQry  = (snap[0x103] == 'Q' && snap[0x107] == 'R' && snap[0x10B] == 'Y');
+    bool p2HighQry = (snap[0x101] == 'Q' && snap[0x105] == 'R' && snap[0x109] == 'Y');
+
+    if (!p1LowQry && !p2LowQry) {
+        char diag[240];
+        sprintf(diag, "ECM Flash CFI 'QRY' imzası bulunamadı (P1=0x%08X/%08X/%08X, P2=0x%08X, P4=0x%08X, P5=0x%08X, ID_I=0x%08X/%08X, ID_A=0x%08X/%08X, BR0=0x%08X).",
+                ReadBe32At(&snap[0x40]), ReadBe32At(&snap[0x44]), ReadBe32At(&snap[0x48]),
+                ReadBe32At(&snap[0x100]), ReadBe32At(&snap[0x1A8]), ReadBe32At(&snap[0x1D0]),
+                ReadBe32At(&snap[0x180]), ReadBe32At(&snap[0x184]),
+                ReadBe32At(&snap[0x190]), ReadBe32At(&snap[0x194]), outGeo.origBr0);
+        outErr = diag;
+        return false;
+    }
+
+    outGeo.isDual16 = (!p1HighQry && p2HighQry);
+    auto cfiByte = [&](uint32_t woff) -> uint8_t {
+        return snap[woff * 4U + 3U];
+    };
+    outGeo.cmdSet = (uint16_t)(((uint16_t)cfiByte(0x14) << 8) | cfiByte(0x13));
+    if (outGeo.cmdSet == 0x0003 || outGeo.cmdSet == 0x0001) {
+        outGeo.drvMode = outGeo.isDual16 ? 0x11 : 0x01;
+        outGeo.mfgWord = ReadBe32At(&snap[outGeo.isDual16 ? 0x188 : 0x180]);
+        outGeo.devWord = ReadBe32At(&snap[outGeo.isDual16 ? 0x18C : 0x184]);
+    } else if (outGeo.cmdSet == 0x0002) {
+        outGeo.drvMode = outGeo.isDual16 ? 0x12 : 0x02;
+        outGeo.mfgWord = ReadBe32At(&snap[outGeo.isDual16 ? 0x1A0 : 0x190]);
+        outGeo.devWord = ReadBe32At(&snap[outGeo.isDual16 ? 0x1A4 : 0x194]);
+    } else {
+        char eb[128];
+        sprintf(eb, "Desteklenmeyen NOR Flash CFI komut kümesi: 0x%04X.", outGeo.cmdSet);
+        outErr = eb;
+        return false;
+    }
+
+    uint8_t numRegs = cfiByte(0x2C);
+    if (numRegs == 0 || numRegs > 4) {
+        outErr = "Geçersiz CFI Erase Region sayısı: " + std::to_string(numRegs);
+        return false;
+    }
+
+    struct RawReg { uint32_t count; uint32_t blockSize; };
+    std::vector<RawReg> regs;
+    uint32_t sumBytes = 0;
+    for (uint8_t r = 0; r < numRegs; r++) {
+        uint32_t w = 0x2DU + 4U * r;
+        uint32_t cnt = (((uint32_t)cfiByte(w + 1) << 8) | cfiByte(w + 0)) + 1U;
+        uint32_t bsz = (((uint32_t)cfiByte(w + 3) << 8) | cfiByte(w + 2)) * 256U;
+        if (cnt == 0 || bsz < 8192U) {
+            outErr = "Geçersiz CFI sektör boyutu (< 8 KB).";
+            return false;
+        }
+        regs.push_back({ cnt, bsz });
+        sumBytes += cnt * bsz;
+    }
+    if (outGeo.isDual16 && sumBytes == 0x00100000U) {
+        for (size_t i = 0; i < regs.size(); i++) regs[i].blockSize *= 2U;
+        sumBytes *= 2U;
+    }
+    if (sumBytes != 0x00200000U) {
+        char eb[128];
+        sprintf(eb, "CFI toplam Flash boyutu 2.0 MB değil (0x%06X).", sumBytes);
+        outErr = eb;
+        return false;
+    }
+
+    // Handle Top-Boot device IDs if CFI regions were listed small-first (e.g. M58BW016DT 0x88CE or Am29BDD160GT)
+    uint16_t dev16 = (uint16_t)(outGeo.devWord & 0xFFFFU);
+    if (regs.size() == 2 && regs[0].blockSize < regs[1].blockSize &&
+        (dev16 == 0x88CEU || dev16 == 0x88C4U || dev16 == 0x22C4U)) {
+        std::reverse(regs.begin(), regs.end());
+    }
+
+    uint32_t curAddr = 0;
+    std::ostringstream rs;
+    for (size_t i = 0; i < regs.size(); i++) {
+        if (i > 0) rs << " + ";
+        rs << regs[i].count << "x" << (regs[i].blockSize / 1024U) << "KB";
+        for (uint32_t k = 0; k < regs[i].count; k++) {
+            outGeo.sectors.push_back({ curAddr, regs[i].blockSize });
+            curAddr += regs[i].blockSize;
+        }
+    }
+    outGeo.totalBytes = curAddr;
+    outGeo.regionSummary = rs.str();
+
+    const char* fam = (outGeo.cmdSet == 0x0002) ? "AMD/Spansion" : "Intel/ST";
+    const char* busw = outGeo.isDual16 ? "Dual-x16" : "x32";
+    const char* chipName = "";
+    if ((outGeo.mfgWord & 0xFFU) == 0x20U && dev16 == 0x88CFU) chipName = " (ST M58BW016DB/FB Bottom-Boot)";
+    else if ((outGeo.mfgWord & 0xFFU) == 0x20U && dev16 == 0x88CEU) chipName = " (ST M58BW016DT/FT Top-Boot)";
+    else if ((outGeo.mfgWord & 0xFFU) == 0x01U) chipName = " (Spansion S29CD016J/Am29BDD160G)";
+
+    char csBuf[256];
+    sprintf(csBuf, "%s %s%s · Mfg=0x%04X Dev=0x%04X · CmdSet=0x%04X · drvMode=0x%02X · BR0=0x%08X · [%s]",
+            fam, busw, chipName, (unsigned)(outGeo.mfgWord & 0xFFFFU), (unsigned)dev16,
+            (unsigned)outGeo.cmdSet, (unsigned)outGeo.drvMode, outGeo.origBr0, outGeo.regionSummary.c_str());
+    outGeo.chipSummary = csBuf;
+    outGeo.valid = true;
+    return true;
+}
+
+static bool EcmStageAndProgram256_Locked(unsigned long chan,
+                                         unsigned long proto,
+                                         uint8_t activeEcuId,
+                                         uint8_t drvMode,
+                                         uint32_t pageAddr,
+                                         const uint8_t* page256,
+                                         std::string& outErr) {
+    uint16_t expCrc = CalcCrc16Ccitt(page256, 256);
+    uint8_t rsp[8] = {0};
+    uint32_t rspCid = 0;
+    std::string seen;
+
+    bool staged = false;
+    for (int attempt = 1; attempt <= 3 && !staged; attempt++) {
+        const uint8_t d4Req[8] = {
+            activeEcuId, 0xD4,
+            (uint8_t)((expCrc >> 8) & 0xFF), (uint8_t)(expCrc & 0xFF),
+            0, 0, 0, 0
+        };
+        DrainRxBufferOnChannel_Locked(chan);
+        if (!TxPblSblDiag_Locked(chan, proto, d4Req) ||
+            !WaitPblSblFrameOnChan_Locked(chan, [activeEcuId](uint32_t, const uint8_t* d){
+                return d[0] == activeEcuId && d[1] == 0xD4;
+            }, rsp, rspCid, 1500, seen)) {
+            outErr = "ECM 0xD4 yazma tamponu başlatma yanıtı alınamadı.";
+            continue;
+        }
+
+        bool txFail = false;
+        for (size_t seq = 0; seq < 37U; seq++) {
+            uint8_t fr[8] = { (uint8_t)(0x80U + seq), 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
+            size_t off = seq * 7U;
+            size_t n = (256U - off < 7U) ? (256U - off) : 7U;
+            memcpy(&fr[1], &page256[off], n);
+            if (!TxPblSblDiag_Locked(chan, proto, fr)) {
+                txFail = true;
+                break;
+            }
+        }
+        if (txFail) {
+            outErr = "ECM 0xD4 CAN veri akışı gönderim hatası.";
+            continue;
+        }
+        if (!WaitPblSblFrameOnChan_Locked(chan, [activeEcuId](uint32_t, const uint8_t* d){
+                return d[0] == activeEcuId && d[1] == 0xD5;
+            }, rsp, rspCid, 2000, seen)) {
+            outErr = "ECM 0xD5 yazma tamponu CRC yanıtı alınamadı.";
+            continue;
+        }
+        if (rsp[2] == 0x00) {
+            staged = true;
+        } else {
+            char eb[96];
+            sprintf(eb, "ECM 0xD5 tampon CRC/sıra hatası (st=%u @0x%06X).", (unsigned)rsp[2], pageAddr);
+            outErr = eb;
+        }
+    }
+    if (!staged) return false;
+
+    const uint8_t deReq[8] = {
+        activeEcuId, 0xDE, drvMode,
+        (uint8_t)((pageAddr >> 16) & 0xFF), (uint8_t)((pageAddr >> 8) & 0xFF), (uint8_t)(pageAddr & 0xFF),
+        0, 0
+    };
+    DrainRxBufferOnChannel_Locked(chan);
+    if (!TxPblSblDiag_Locked(chan, proto, deReq) ||
+        !WaitPblSblFrameOnChan_Locked(chan, [activeEcuId](uint32_t, const uint8_t* d){
+            return d[0] == activeEcuId && d[1] == 0xDF;
+        }, rsp, rspCid, 3000, seen)) {
+        char eb[96];
+        sprintf(eb, "ECM 0xDE Flash yazma yanıtı zaman aşımı (@0x%06X).", pageAddr);
+        outErr = eb;
+        return false;
+    }
+    if (rsp[2] != 0x00) {
+        char eb[112];
+        sprintf(eb, "ECM 0xDF Flash yazma hatası (status=%u, words=%u @0x%06X).",
+                (unsigned)rsp[2], (unsigned)rsp[3], pageAddr);
+        outErr = eb;
+        return false;
+    }
+    return true;
+}
+
+static bool EcmEraseAndProgramSector_Locked(unsigned long chan,
+                                            unsigned long proto,
+                                            uint8_t activeEcuId,
+                                            uint8_t drvMode,
+                                            uint32_t secAddr,
+                                            uint32_t secSize,
+                                            const uint8_t* targetSecData,
+                                            int pctStart,
+                                            int pctEnd,
+                                            std::string& outErr) {
+    if (secAddr < 0x00040000U || (uint64_t)secAddr + secSize > 0x00200000ULL) {
+        outErr = "BOOT_LOCKED: 0x000000..0x03FFFF (BOOT+CBOOT) bölgesi silinemez/yazılamaz!";
+        return false;
+    }
+
+    uint8_t rsp[8] = {0};
+    uint32_t rspCid = 0;
+    std::string seen;
+    const uint8_t f8Req[8] = {
+        activeEcuId, 0xF8, drvMode,
+        (uint8_t)((secAddr >> 16) & 0xFF), (uint8_t)((secAddr >> 8) & 0xFF), (uint8_t)(secAddr & 0xFF),
+        0, 0
+    };
+    DrainRxBufferOnChannel_Locked(chan);
+    if (!TxPblSblDiag_Locked(chan, proto, f8Req) ||
+        !WaitPblSblFrameOnChan_Locked(chan, [activeEcuId](uint32_t, const uint8_t* d){
+            return d[0] == activeEcuId && d[1] == 0xF9;
+        }, rsp, rspCid, 7000, seen)) {
+        char eb[96];
+        sprintf(eb, "ECM 0xF8 sektör silme zaman aşımı (@0x%06X).", secAddr);
+        outErr = eb;
+        return false;
+    }
+    if (rsp[2] != 0x00) {
+        uint32_t stWord = ReadBe32At(&rsp[4]);
+        char eb[128];
+        sprintf(eb, "ECM 0xF9 sektör silme hatası (@0x%06X: status=%u, sr=0x%08X).",
+                secAddr, (unsigned)rsp[2], stWord);
+        outErr = eb;
+        return false;
+    }
+
+    uint32_t totalPages = secSize / 256U;
+    uint32_t writtenPages = 0;
+    for (uint32_t p = 0; p < totalPages; p++) {
+        const uint8_t* pagePtr = targetSecData + p * 256U;
+        bool allFF = true;
+        for (size_t k = 0; k < 256U; k++) {
+            if (pagePtr[k] != 0xFFU) { allFF = false; break; }
+        }
+        if (allFF) continue;
+        if (!EcmStageAndProgram256_Locked(chan, proto, activeEcuId, drvMode, secAddr + p * 256U, pagePtr, outErr)) {
+            return false;
+        }
+        writtenPages++;
+        if ((writtenPages % 16U) == 0) {
+            int pct = pctStart + (int)(((p + 1U) * (uint32_t)(pctEnd - pctStart)) / totalPages);
+            AppendSblJobLog("", pct, "ECM Flash Yazılıyor");
+        }
+    }
+
+    // Independent host read-back CRC16 + byte-for-byte verification
+    std::vector<uint8_t> verifyBuf;
+    int vBlks = 0;
+    if (!EcmSblReadLinear_Locked(chan, proto, activeEcuId, secAddr, secSize, verifyBuf, pctEnd, pctEnd, vBlks, outErr)) {
+        outErr = "ECM yazma sonrası doğrulama okuması başarısız: " + outErr;
+        return false;
+    }
+    if (verifyBuf.size() != secSize || memcmp(verifyBuf.data(), targetSecData, secSize) != 0) {
+        char eb[112];
+        sprintf(eb, "ECM yazma sonrası birebir doğrulama UYUŞMAZLIĞI (@0x%06X..0x%06X)!", secAddr, secAddr + secSize - 1U);
+        outErr = eb;
+        return false;
+    }
+    return true;
+}
+
+static bool EcmExecuteWrite_Locked(const SblEcuTargetSpec& spec,
+                                   const std::string& memKind,
+                                   const std::vector<uint8_t>& uploadedData,
+                                   const std::string& fileName,
+                                   bool allowUnmeasuredVoltage,
+                                   const std::string& fastRefRelPath,
+                                   std::string& outResultJson,
+                                   std::string& outErrCode,
+                                   std::string& outErr) {
+    outErr.clear();
+    outErrCode.clear();
+    outResultJson = "null";
+
+    if (memKind != "flash" && memKind != "cal") {
+        outErrCode = "READ_ONLY_ECU";
+        outErr = "ECM (EDC16C34) OBD yazma yalnızca 'flash' (2.0 MB) veya 'cal' (256 KB) için desteklenir.";
+        return false;
+    }
+    if (!g_vci.isConnected || g_vci.isSimulator || !g_vci.channelHsCan) {
+        outErr = "Araç veya J2534 donanımı bağlı değil.";
+        return false;
+    }
+
+    double volt = ReadHardwareBatteryVoltage_Locked();
+    if (volt > 0.0 && volt < 12.2) {
+        outErrCode = "VOLTAGE_SAFETY_LOCK";
+        std::ostringstream vs;
+        vs << "VOLTAGE_SAFETY_LOCK: Ölçülen akü voltajı " << std::fixed << std::setprecision(1) << volt << "V (< 12.2V).";
+        outErr = vs.str();
+        return false;
+    }
+    if (volt <= 0.0 && !allowUnmeasuredVoltage) {
+        outErrCode = "VOLTAGE_UNMEASURED";
+        outErr = "Adaptör Pin-16 akü voltajı ölçemedi (0.0V). Harici şarj cihazı / dolu akü (>= 12.5V) onayı gereklidir.";
+        return false;
+    }
+
+    std::string dryJson;
+    if (!ValidateSblDryRunImage("ecm_hs", memKind, uploadedData, fileName, dryJson)) {
+        outErrCode = GetJsonString(dryJson, "errorCode");
+        outErr = GetJsonString(dryJson, "error");
+        if (outErr.empty()) outErr = "Yüklenen ECM imajı ön doğrulamayı geçemedi.";
+        return false;
+    }
+
+    std::string backupDir = GetExeDir() + "\\backups\\ecu_sbl_backups";
+    if (!EnsureDirectoryRecursive(backupDir)) {
+        outErr = "Yedek klasörü oluşturulamadı: " + backupDir;
+        return false;
+    }
+
+    unsigned long chan = g_vci.channelHsCan;
+    unsigned long proto = g_vci.hsProtocol;
+    MultiBusSblCleanupGuard cleanupGuard(chan, proto, spec.ecuId);
+    SblOpenSessionInfo info;
+    uint8_t activeId = spec.ecuId;
+    if (!EcmSblSessionOpen_Locked(spec, cleanupGuard, info, activeId, 4, 16, outErr)) {
+        cleanupGuard.Cleanup();
+        return false;
+    }
+
+    EcmCfiGeometry geo;
+    if (!EcmQueryCfiAndGeometry_Locked(chan, proto, activeId, geo, outErr) || !geo.valid) {
+        cleanupGuard.Cleanup();
+        return false;
+    }
+    AppendSblJobLog("[CFI-OK] " + geo.chipSummary, 20, "CFI Doğrulandı");
+
+    // Read live ECU signature & Bosch checksum blocks (< 0.4s) to verify family compatibility
+    std::vector<uint8_t> liveCodeHdr, liveCodeEnd, liveCalHdr, liveCalEnd;
+    int db = 0;
+    if (!EcmSblReadLinear_Locked(chan, proto, activeId, 0x00040000U, 512U, liveCodeHdr, 20, 21, db, outErr) ||
+        !EcmSblReadLinear_Locked(chan, proto, activeId, 0x000FFE00U, 512U, liveCodeEnd, 21, 22, db, outErr) ||
+        !EcmSblReadLinear_Locked(chan, proto, activeId, 0x001C0000U, 512U, liveCalHdr,  22, 23, db, outErr) ||
+        !EcmSblReadLinear_Locked(chan, proto, activeId, 0x001FDE00U, 512U, liveCalEnd,  23, 24, db, outErr)) {
+        cleanupGuard.Cleanup();
+        return false;
+    }
+    uint32_t liveCodeCks = ReadBe32At(&liveCodeEnd[0x17C]); // 0x0FFF7C
+    uint32_t liveCalCks  = ReadBe32At(&liveCalEnd[0x178]);  // 0x1FDF78
+    {
+        char lmsg[160];
+        sprintf(lmsg, "[CANLI-ECU] Mevcut ECM Checksum: CodeCS=0x%08X · CalCS=0x%08X", liveCodeCks, liveCalCks);
+        AppendSblJobLog(lmsg, 24, "Mevcut ECU Kimlik");
+    }
+
+    // Verify uploaded image belongs to the exact same Bosch software family (1037503149P403850_ @ +0x10)
+    const uint8_t* upCalHdr = (memKind == "cal") ? &uploadedData[0] : &uploadedData[0x001C0000U];
+    if (memcmp(&liveCalHdr[0x10], &upCalHdr[0x10], 10) != 0) {
+        outErrCode = "SW_FAMILY_MISMATCH";
+        outErr = "SW_FAMILY_MISMATCH: Canlı ECM yazılım ailesi (1037...) ile yüklenen dosya uyuşmuyor; yazma durduruldu!";
+        cleanupGuard.Cleanup();
+        return false;
+    }
+
+    uint32_t scopeStart = (memKind == "cal") ? 0x001C0000U : 0x00040000U;
+    uint32_t scopeEnd   = 0x00200000U;
+
+    // Optional fast disk reference (accepted ONLY if its live Code/Cal headers & checksums match the live ECU!)
+    std::vector<uint8_t> fastRef;
+    bool fastRefVerified = false;
+    std::string fastRefNorm;
+    if (!fastRefRelPath.empty()) {
+        std::string fullRefPath, pErr, rErr;
+        if (ValidateBackupRelPath(fastRefRelPath, fastRefNorm, fullRefPath, pErr) &&
+            ReadBinaryFileExact(fullRefPath, 4194304, fastRef, rErr) &&
+            fastRef.size() == 2097152U) {
+            if (memcmp(&fastRef[0x040004], &liveCodeHdr[4], 508) == 0 &&
+                memcmp(&fastRef[0x0FFE00], liveCodeEnd.data(), 512) == 0 &&
+                memcmp(&fastRef[0x1C0000], liveCalHdr.data(),  512) == 0 &&
+                memcmp(&fastRef[0x1FDE00], liveCalEnd.data(),  512) == 0) {
+                fastRefVerified = true;
+                AppendSblJobLog("[HIZLI-REF] Disk referansı canlı ECM Checksum ile %100 eşleşti: " + fastRefNorm, 26, "Hızlı Referans");
+            } else {
+                AppendSblJobLog("[BİLGİ] Disk referansı canlı ECM ile farklı sürümde; tüm aday sektörler doğrudan canlı ECM'den okunacak.", 26, "Canlı Okuma");
+            }
+        }
+    }
+
+    struct TouchedEcmSector {
+        uint32_t addr;
+        uint32_t size;
+        size_t diffBytes;
+        std::vector<uint8_t> liveOrig;
+        std::vector<uint8_t> targetBytes;
+    };
+    std::vector<TouchedEcmSector> plan;
+    std::vector<EcmFlashSectorSpan> candidateSpans;
+    for (size_t i = 0; i < geo.sectors.size(); i++) {
+        uint32_t sa = geo.sectors[i].addr;
+        uint32_t sz = geo.sectors[i].size;
+        if (sa + sz <= scopeStart || sa >= scopeEnd) continue;
+        if (sa < 0x00040000U) continue; // BOOT+CBOOT always locked!
+        const uint8_t* upPtr = (memKind == "cal") ? &uploadedData[sa - 0x001C0000U] : &uploadedData[sa];
+        bool forceCheck04 = (sa == 0x00040000U && memcmp(liveCodeHdr.data(), upPtr, 512) != 0);
+        if (fastRefVerified && !forceCheck04 && memcmp(&fastRef[sa], upPtr, sz) == 0) {
+            continue; // Unchanged sector!
+        }
+        candidateSpans.push_back(geo.sectors[i]);
+    }
+
+    std::vector<uint8_t> beforeFull = fastRefVerified ? fastRef : std::vector<uint8_t>();
+    for (size_t i = 0; i < candidateSpans.size(); i++) {
+        uint32_t sa = candidateSpans[i].addr;
+        uint32_t sz = candidateSpans[i].size;
+        int p0 = 26 + (int)((i * 26U) / (candidateSpans.empty() ? 1U : candidateSpans.size()));
+        int p1 = 26 + (int)(((i + 1U) * 26U) / (candidateSpans.empty() ? 1U : candidateSpans.size()));
+        std::vector<uint8_t> liveSec;
+        int blks = 0;
+        if (!EcmSblReadLinear_Locked(chan, proto, activeId, sa, sz, liveSec, p0, p1, blks, outErr)) {
+            cleanupGuard.Cleanup();
+            return false;
+        }
+        if (beforeFull.size() == 2097152U) {
+            memcpy(&beforeFull[sa], liveSec.data(), sz);
+        }
+        const uint8_t* upPtr = (memKind == "cal") ? &uploadedData[sa - 0x001C0000U] : &uploadedData[sa];
+        size_t diffs = 0;
+        for (uint32_t k = 0; k < sz; k++) {
+            if (liveSec[k] != upPtr[k]) diffs++;
+        }
+        if (diffs > 0) {
+            TouchedEcmSector ts;
+            ts.addr = sa;
+            ts.size = sz;
+            ts.diffBytes = diffs;
+            ts.liveOrig = std::move(liveSec);
+            ts.targetBytes.assign(upPtr, upPtr + sz);
+            plan.push_back(std::move(ts));
+        }
+    }
+
+    // Save mandatory live pre-write backup of touched sectors (or full 2MB reconstructed image when fastRef matched)
+    std::string tsStr = MakeTimestampString();
+    char nodeHex[8]; sprintf(nodeHex, "0x%02X", activeId);
+    std::string beforeName, beforeRel;
+    if (beforeFull.size() == 2097152U) {
+        beforeName = "ECM_EDC16_" + std::string(nodeHex) + "_" + info.hwNo + "_FLASH_" + tsStr + "_BEFORE.bin";
+        if (!SaveBinaryFileExact(backupDir + "\\" + beforeName, beforeFull, outErr)) {
+            cleanupGuard.Cleanup();
+            return false;
+        }
+        beforeRel = "ecu_sbl_backups/" + beforeName;
+    } else if (!plan.empty()) {
+        // Save concatenated touched live sectors backup if no full fastRef was used
+        std::vector<uint8_t> secBundle;
+        for (size_t i = 0; i < plan.size(); i++) {
+            uint8_t hdr[8] = {
+                (uint8_t)(plan[i].addr >> 24), (uint8_t)(plan[i].addr >> 16), (uint8_t)(plan[i].addr >> 8), (uint8_t)(plan[i].addr),
+                (uint8_t)(plan[i].size >> 24), (uint8_t)(plan[i].size >> 16), (uint8_t)(plan[i].size >> 8), (uint8_t)(plan[i].size)
+            };
+            secBundle.insert(secBundle.end(), hdr, hdr + 8);
+            secBundle.insert(secBundle.end(), plan[i].liveOrig.begin(), plan[i].liveOrig.end());
+        }
+        beforeName = "ECM_EDC16_" + std::string(nodeHex) + "_" + info.hwNo + "_SECTORS_" + tsStr + "_BEFORE.bin";
+        if (!SaveBinaryFileExact(backupDir + "\\" + beforeName, secBundle, outErr)) {
+            cleanupGuard.Cleanup();
+            return false;
+        }
+        beforeRel = "ecu_sbl_backups/" + beforeName;
+    }
+
+    if (plan.empty()) {
+        AppendSblJobLog("[ATLANDI] Canlı ECM Flash içeriği yüklenen dosya ile zaten %100 aynı (0 sektör değişti).", 96, "Değişiklik Yok");
+        cleanupGuard.Cleanup();
+        std::ostringstream ss;
+        ss << "{\"success\":true,\"target\":\"ecm_hs\",\"memKind\":\"" << memKind
+           << "\",\"hwNo\":\"" << info.hwNo << "\",\"chip\":\"MPC562_EDC16C34\""
+           << ",\"cfi\":\"" << EscapeJson(geo.chipSummary) << "\""
+           << ",\"changedSectors\":0,\"changedBytes\":0,\"bootLockedBytes\":262144"
+           << ",\"message\":\"Canlı ECM yazılımı hedef dosya ile zaten birebir aynı; silme/yazma yapılmadı.\"}";
+        outResultJson = ss.str();
+        AppendSblJobLog("[TAMAM] ECM doğrulandı (0 değişiklik).", 100, "Tamamlandı");
+        return true;
+    }
+
+    size_t totalDiffBytes = 0;
+    for (size_t i = 0; i < plan.size(); i++) totalDiffBytes += plan[i].diffBytes;
+    {
+        char pmsg[192];
+        sprintf(pmsg, "[PLAN-ECM] %u sektör değişecek (%u bayt fark) · BOOT+CBOOT (0x000000..0x03FFFF) %%100 KİLİTLİ · Yedek: %s",
+                (unsigned)plan.size(), (unsigned)totalDiffBytes, beforeName.c_str());
+        AppendSblJobLog(pmsg, 54, "ECM Yazma Planı");
+    }
+
+    size_t writtenCount = 0;
+    bool writeFailed = false;
+    std::string failReason;
+    for (size_t i = 0; i < plan.size(); i++) {
+        int p0 = 55 + (int)((i * 38U) / plan.size());
+        int p1 = 55 + (int)(((i + 1U) * 38U) / plan.size());
+        char smsg[160];
+        sprintf(smsg, "[YAZMA-ECM %u/%u] Sektör 0x%06X..0x%06X (%u KB, %u B fark) siliniyor ve yazılıyor...",
+                (unsigned)(i + 1U), (unsigned)plan.size(), plan[i].addr, plan[i].addr + plan[i].size - 1U,
+                (unsigned)(plan[i].size / 1024U), (unsigned)plan[i].diffBytes);
+        AppendSblJobLog(smsg, p0, "ECM Sektör Yazma");
+
+        if (!EcmEraseAndProgramSector_Locked(chan, proto, activeId, geo.drvMode,
+                                             plan[i].addr, plan[i].size, plan[i].targetBytes.data(),
+                                             p0, p1, failReason)) {
+            writeFailed = true;
+            writtenCount = i + 1U;
+            break;
+        }
+        writtenCount = i + 1U;
+        char okmsg[128];
+        sprintf(okmsg, "[DOĞRULANDI %u/%u] Sektör 0x%06X CRC16 + birebir okuma OK!",
+                (unsigned)(i + 1U), (unsigned)plan.size(), plan[i].addr);
+        AppendSblJobLog(okmsg, p1, "Sektör Doğrulandı");
+    }
+
+    if (writeFailed) {
+        AppendSblJobLog("[ROLLBACK] Yazma hatası (" + failReason + ")! Dokunulan sektörler canlı yedekten geri yükleniyor...", 93, "Otomatik Rollback");
+        bool rbAllOk = true;
+        for (size_t j = 0; j < writtenCount; j++) {
+            std::string rbErr;
+            if (!EcmEraseAndProgramSector_Locked(chan, proto, activeId, geo.drvMode,
+                                                 plan[j].addr, plan[j].size, plan[j].liveOrig.data(),
+                                                 93, 96, rbErr)) {
+                rbAllOk = false;
+                AppendSblJobLog("[ROLLBACK-HATA] 0x" + ([&](){ char b[12]; sprintf(b, "%06X", plan[j].addr); return std::string(b); })() + ": " + rbErr, 96, "Rollback Hatası");
+            }
+        }
+        cleanupGuard.Cleanup();
+        outErrCode = "WRITE_FAILED";
+        outErr = failReason + (rbAllOk ? " (Canlı ön yedekten otomatik Rollback %100 başarılı oldu!)" : " (Rollback kısmen başarısız oldu!)");
+        return false;
+    }
+
+    // Final live Bosch checksum block sanity read
+    std::vector<uint8_t> postCodeEnd, postCalEnd;
+    EcmSblReadLinear_Locked(chan, proto, activeId, 0x000FFE00U, 512U, postCodeEnd, 95, 96, db, outErr);
+    EcmSblReadLinear_Locked(chan, proto, activeId, 0x001FDE00U, 512U, postCalEnd,  96, 97, db, outErr);
+    uint32_t postCodeCks = (postCodeEnd.size() == 512U) ? ReadBe32At(&postCodeEnd[0x17C]) : 0;
+    uint32_t postCalCks  = (postCalEnd.size()  == 512U) ? ReadBe32At(&postCalEnd[0x178])  : 0;
+
+    AppendSblJobLog("[ÇIKIŞ] ECM normal çalışma moduna döndürülüyor...", 98, "ECU Reset");
+    cleanupGuard.Cleanup();
+
+    char cksHex[96];
+    sprintf(cksHex, "CodeCS=0x%08X · CalCS=0x%08X", postCodeCks, postCalCks);
+    std::string upSha = Sha256Hex(uploadedData.data(), uploadedData.size());
+    std::ostringstream ss;
+    ss << "{\"success\":true,\"target\":\"ecm_hs\",\"memKind\":\"" << memKind
+       << "\",\"hwNo\":\"" << info.hwNo << "\",\"chip\":\"MPC562_EDC16C34\""
+       << ",\"cfi\":\"" << EscapeJson(geo.chipSummary) << "\""
+       << ",\"changedSectors\":" << plan.size()
+       << ",\"changedBytes\":" << totalDiffBytes
+       << ",\"bootLockedBytes\":262144"
+       << ",\"beforeRelPath\":\"" << EscapeJson(beforeRel) << "\""
+       << ",\"targetSha256\":\"" << upSha << "\""
+       << ",\"postChecksums\":\"" << cksHex << "\""
+       << ",\"message\":\"ECM (Bosch EDC16C34) OBD yazma ve birebir CRC16 doğrulama tamamlandı (" << plan.size() << " sektör, " << cksHex << ").\"}";
+    outResultJson = ss.str();
+    AppendSblJobLog("[TAMAM] ECM OBD yazma %100 doğrulandı (" + std::to_string(plan.size()) + " sektör · " + std::string(cksHex) + ").", 100, "Tamamlandı");
+    return true;
+}
+
+static bool SblExecuteWrite_Locked(const SblEcuTargetSpec& spec,
+                                   const std::string& memKind,
+                                   const std::vector<uint8_t>& pinBytes,
+                                   const std::vector<uint8_t>& uploadedData,
+                                   const std::string& fileName,
+                                   bool allowUnmeasuredVoltage,
+                                   bool autoFixChecksums,
+                                   const std::string& fastRefRelPath,
+                                   std::string& outResultJson,
+                                   std::string& outErrCode,
+                                   std::string& outErr) {
+    outErr.clear();
+    outErrCode.clear();
+    outResultJson = "null";
+
+    if (spec.key == "ecm_hs") {
+        return EcmExecuteWrite_Locked(spec, memKind, uploadedData, fileName, allowUnmeasuredVoltage,
+                                      fastRefRelPath, outResultJson, outErrCode, outErr);
+    }
+
+    bool isFlash = (memKind == "flash");
+    if (!g_vci.isConnected || g_vci.isSimulator || !g_vci.channelHsCan) {
+        outErr = "Araç veya J2534 donanımı bağlı değil.";
+        return false;
+    }
+    if (spec.useMsCan && (!g_vci.hasMsCan || !g_vci.channelMsCan)) {
+        outErr = "MS-CAN (125 kbps, Pin 3/11) kanalı bu adaptörde aktif değil.";
+        return false;
+    }
+    if (spec.needsPin && pinBytes.size() != 6) {
+        outErrCode = "SECURITY_ACCESS_DENIED";
+        outErr = "CEM 0x50 için geçerli 6-byte (12 hex) PIN kodu girilmelidir.";
+        return false;
+    }
+
+    double volt = ReadHardwareBatteryVoltage_Locked();
+    if (volt > 0.0 && volt < 12.2) {
+        outErrCode = "VOLTAGE_SAFETY_LOCK";
+        std::ostringstream vs;
+        vs << "VOLTAGE_SAFETY_LOCK: Ölçülen akü voltajı " << std::fixed << std::setprecision(1) << volt << "V (< 12.2V).";
+        outErr = vs.str();
+        return false;
+    }
+    if (volt <= 0.0 && !allowUnmeasuredVoltage) {
+        outErrCode = "VOLTAGE_UNMEASURED";
+        outErr = "Adaptör Pin-16 akü voltajı ölçemedi (0.0V). Harici şarj cihazı (>= 12.5V) onayı gereklidir.";
+        return false;
+    }
+
+    std::string dryJson;
+    if (!ValidateSblDryRunImage(spec.key, memKind, uploadedData, fileName, dryJson)) {
+        std::string dryCode = GetJsonString(dryJson, "errorCode");
+        if (!(autoFixChecksums && dryCode == "CHECKSUM_MISMATCH")) {
+            outErrCode = dryCode;
+            outErr = GetJsonString(dryJson, "error");
+            if (outErr.empty()) outErr = "Yüklenen dosya ön doğrulamayı geçemedi.";
+            return false;
+        }
+    }
+
+    std::string backupDir = GetExeDir() + "\\backups\\ecu_sbl_backups";
+    if (!EnsureDirectoryRecursive(backupDir)) {
+        outErr = "Yedek klasörü oluşturulamadı: " + backupDir;
+        return false;
+    }
+
+    unsigned long chan = spec.useMsCan ? g_vci.channelMsCan : g_vci.channelHsCan;
+    unsigned long proto = spec.useMsCan ? g_vci.msProtocol : g_vci.hsProtocol;
+    uint8_t ecuId = spec.ecuId;
+
+    MultiBusSblCleanupGuard cleanupGuard(chan, proto, ecuId);
+    SblOpenSessionInfo info;
+    if (!SblSessionOpen_Locked(spec, pinBytes, true, isFlash, cleanupGuard, info, 5, 25, outErr)) {
+        cleanupGuard.Cleanup();
+        return false;
+    }
+
+    if (isFlash && !info.chip.allowFlashWrite) {
+        outErr = "Bu MCU (" + info.chip.name + ") için SBL Flash yazma güvenlik gereği kilitlidir; ECU belleğine dokunulmadan çıkılıyor.";
+        cleanupGuard.Cleanup();
+        return false;
+    }
+    size_t liveExpected = isFlash ? info.chip.flashTotalSize : info.chip.eepromTotalSize;
+    if (uploadedData.size() != liveExpected) {
+        outErr = "Canlı MCU (" + info.chip.name + " · HW=" + info.hwNo + ") boyutu " +
+                 std::to_string(liveExpected) + " bayt iken yüklenen dosya " +
+                 std::to_string(uploadedData.size()) + " bayt! Okuma/yazma durduruldu.";
+        cleanupGuard.Cleanup();
+        return false;
+    }
+
+    std::vector<uint8_t> origData;
+    int pageCount = 0;
+    std::string ts = MakeTimestampString();
+    std::string memUpper = isFlash ? "FLASH" : "EEPROM";
+    std::string beforeName;
+    std::string beforePath;
+    std::string beforeRelJson;
+    std::string beforeSha;
+    bool usingFastRef = !fastRefRelPath.empty();
+
+    if (usingFastRef) {
+        std::string normRel, fullRefPath, pathErr, rdErr;
+        if (!ValidateBackupRelPath(fastRefRelPath, normRel, fullRefPath, pathErr) ||
+            !ReadBinaryFileExact(fullRefPath, 4194304, origData, rdErr) ||
+            origData.size() != liveExpected) {
+            outErr = "Hızlı yazma referans dosyası geçersiz veya boyut uyuşmuyor: " +
+                     (!pathErr.empty() ? pathErr : (!rdErr.empty() ? rdErr : fastRefRelPath));
+            cleanupGuard.Cleanup();
+            return false;
+        }
+        beforeName = normRel;
+        beforePath = fullRefPath;
+        beforeRelJson = normRel;
+        beforeSha = Sha256Hex(origData.data(), origData.size());
+        AppendSblJobLog("[HIZLI-YEDEK] Disk referansı kullanılıyor: " + normRel + " (SHA256: " + beforeSha.substr(0, 12) + "...)", 55, "Hızlı Referans");
+    } else {
+        AppendSblJobLog("[YEDEK] Yazma öncesi mevcut ECU " + std::string(isFlash ? "Flash" : "EEPROM") + " belleği okunuyor...", 28, "Ön Yedek Okuma");
+        if (!SblReadMemory_Locked(chan, proto, ecuId, info.chip, isFlash, origData, 28, 60, pageCount, outErr)) {
+            cleanupGuard.Cleanup();
+            return false;
+        }
+
+        beforeName = spec.fileTag + "_" + info.hwNo + "_" + memUpper + "_" + ts + "_BEFORE.bin";
+        beforePath = backupDir + "\\" + beforeName;
+        beforeRelJson = "ecu_sbl_backups/" + beforeName;
+        if (!SaveBinaryFileExact(beforePath, origData, outErr)) {
+            cleanupGuard.Cleanup();
+            return false;
+        }
+        beforeSha = Sha256Hex(origData.data(), origData.size());
+        AppendSblJobLog("[YEDEK] Zorunlu ön yedek kaydedildi: " + beforeName + " (SHA256: " + beforeSha.substr(0, 12) + "...)", 62, "Diff Hesaplama");
+    }
+
+    std::vector<uint8_t> writeSource = uploadedData;
+    if (autoFixChecksums) {
+        SblChecksumReport cksRep;
+        std::vector<std::string> fixActions;
+        if (ApplyVerifiedSblChecksums(spec.key, isFlash, writeSource, &origData, cksRep, fixActions)) {
+            for (size_t i = 0; i < fixActions.size(); i++) {
+                AppendSblJobLog("[CHECKSUM-FIX] " + fixActions[i], 62, "Checksum Doğrulama");
+            }
+        }
+    }
+
+    std::string recheckJson;
+    if (!ValidateSblDryRunImage(spec.key, memKind, writeSource, fileName, recheckJson)) {
+        outErrCode = GetJsonString(recheckJson, "errorCode");
+        outErr = GetJsonString(recheckJson, "error");
+        if (outErrCode == "CHECKSUM_MISMATCH") {
+            outErr = "*_BEFORE.bin üzerinde kendini doğrulayamadığı için checksum düzeltilemedi ve yazma iptal edildi: " + outErr;
+        }
+        if (outErr.empty()) outErr = "Yüklenen dosya son doğrulamayı geçemedi.";
+        cleanupGuard.Cleanup();
+        return false;
+    }
+
+    std::vector<uint8_t> effectiveTarget;
+    std::vector<SblChangedSector> changedSectors;
+    size_t pblDiffBytes = 0;
+    if (!PlanSblDiffWrite(info.chip, isFlash, origData, writeSource, effectiveTarget, changedSectors, pblDiffBytes, outErr)) {
+        cleanupGuard.Cleanup();
+        return false;
+    }
+
+    if (pblDiffBytes > 0) {
+        AppendSblJobLog("[KORUMA] Son 2 KB PBL/vektör alanında " + std::to_string(pblDiffBytes) +
+                        " bayt fark algılandı ve mevcut ECU içeriğiyle korundu!", 63, "PBL Koruma");
+    }
+
+    if (changedSectors.empty()) {
+        AppendSblJobLog("[NO-OP] Seçili dosya mevcut ECU belleği ile %100 aynı; silme/yazma yapılmadı.", 95, "Temiz Çıkış");
+        cleanupGuard.Cleanup();
+        std::ostringstream ss;
+        ss << "{\"success\":true,\"noOp\":true,\"target\":\"" << EscapeJson(spec.key)
+           << "\",\"memKind\":\"" << memKind
+           << "\",\"hwNo\":\"" << info.hwNo
+           << "\",\"chip\":\"" << EscapeJson(info.chip.name)
+           << "\",\"partId\":\"" << ([&](){ char b[12]; sprintf(b, "0x%04X", info.partId); return std::string(b); })()
+           << "\",\"changedSectors\":0,\"wordsProgrammed\":0,\"pblProtectedBytes\":" << pblDiffBytes
+           << ",\"beforeSha256\":\"" << beforeSha << "\",\"afterSha256\":\"" << beforeSha
+           << "\",\"beforeRelPath\":\"" << EscapeJson(beforeRelJson)
+           << "\",\"message\":\"Seçili dosya mevcut ECU belleği ile birebir aynı; yazma gerekmedi.\"}";
+        outResultJson = ss.str();
+        return true;
+    }
+
+    const uint8_t memType = isFlash ? 0x00 : 0x01;
+    const uint16_t verifyChunkSize = isFlash ? 2048 : 1024;
+    size_t expectedTotal = 0;
+    std::vector<SblMemRegion> regions = GetChipRegions(info.chip, isFlash, expectedTotal);
+
+    if (usingFastRef) {
+        AppendSblJobLog("[HIZLI-KONTROL] Yalnızca değişecek " + std::to_string(changedSectors.size()) +
+                        " sektör + son 2 KB PBL canlı ECU ile doğrulanıyor...", 60, "Canlı Sektör Kontrolü");
+        size_t flatOff = 0;
+        for (size_t r = 0; r < regions.size(); r++) {
+            const SblMemRegion& reg = regions[r];
+            for (int p = 0; p < reg.pageCount; p++) {
+                uint8_t pageNum = (uint8_t)(reg.pageStart + p);
+                for (uint16_t off = 0; off < reg.pageSize; off += verifyChunkSize) {
+                    size_t cStart = flatOff + off;
+                    size_t cEnd = cStart + verifyChunkSize;
+                    bool isPblChunk = (isFlash && cEnd >= expectedTotal);
+                    bool touched = isPblChunk;
+                    if (!touched) {
+                        for (size_t s = 0; s < changedSectors.size(); s++) {
+                            size_t sStart = changedSectors[s].flatOffset;
+                            size_t sEnd = sStart + changedSectors[s].size;
+                            if (sStart < cEnd && sEnd > cStart) { touched = true; break; }
+                        }
+                    }
+                    if (touched) {
+                        std::vector<uint8_t> rb;
+                        std::string chkErr;
+                        if (!SblReadChunk_Locked(chan, proto, ecuId, memType, pageNum, (uint16_t)(reg.addrStart + off), verifyChunkSize, rb, chkErr)) {
+                            outErr = "Hızlı yazma canlı sektör kontrolü başarısız: " + chkErr;
+                            cleanupGuard.Cleanup();
+                            return false;
+                        }
+                        if (memcmp(rb.data(), &origData[cStart], verifyChunkSize) != 0) {
+                            char mb[256];
+                            snprintf(mb, sizeof(mb),
+                                     "Hızlı yazma referansı canlı ECU ile uyuşmuyor (page=0x%02X @0x%04X) — tam ön yedek ile yazın.",
+                                     pageNum, (unsigned)(reg.addrStart + off));
+                            outErr = mb;
+                            cleanupGuard.Cleanup();
+                            return false;
+                        }
+                    }
+                }
+                flatOff += reg.pageSize;
+            }
+        }
+        AppendSblJobLog("[HIZLI-KONTROL] Tüm hedef sektörler ve 2 KB PBL canlı ECU ile %100 eşleşti!", 64, "Diff Hazır");
+    }
+
+    AppendSblJobLog("[PLAN] Toplam " + std::to_string(changedSectors.size()) + " değişen " +
+                    std::string(isFlash ? "1 KB Flash" : "4 B EEPROM") + " sektörü güncellenecek.", 65, "Yazma Başlıyor");
+
+    auto programAndVerify = [&](const std::vector<uint8_t>& targetBuf,
+                                size_t sectorLimit,
+                                size_t& outSectorsTouched,
+                                int& outWordsWritten,
+                                std::vector<uint8_t>& outFullSnapshot,
+                                std::string& stageErr) -> bool {
+        stageErr.clear();
+        outSectorsTouched = 0;
+        outWordsWritten = 0;
+        outFullSnapshot = origData;
+        size_t limit = (sectorLimit < changedSectors.size()) ? sectorLimit : changedSectors.size();
+
+        for (size_t s = 0; s < limit; s++) {
+            const SblChangedSector& sec = changedSectors[s];
+            uint8_t rsp[8] = {0};
+            uint32_t rspCid = 0;
+            std::string seen;
+            const uint8_t eraseReq[8] = {
+                ecuId, 0xF8, memType, sec.pageNum,
+                (uint8_t)((sec.addr >> 8) & 0xFF), (uint8_t)(sec.addr & 0xFF), 0, 0
+            };
+            DrainRxBufferOnChannel_Locked(chan);
+            if (!TxPblSblDiag_Locked(chan, proto, eraseReq)) {
+                char eb[256];
+                snprintf(eb, sizeof(eb), "Sektör silme CAN gönderim hatası (0xF8 page=0x%02X @0x%04X).", sec.pageNum, sec.addr);
+                stageErr = eb;
+                return false;
+            }
+            outSectorsTouched = s + 1;
+            if (!WaitPblSblFrameOnChan_Locked(chan, [ecuId](uint32_t, const uint8_t* d){ return d[0] == ecuId && d[1] == 0xF9; }, rsp, rspCid, 3500, seen)) {
+                char eb[256];
+                snprintf(eb, sizeof(eb), "Sektör silme zaman aşımı (0xF8 page=0x%02X @0x%04X)", sec.pageNum, sec.addr);
+                stageErr = std::string(eb) + (seen.empty() ? "." : (" [" + seen + "]."));
+                return false;
+            }
+            if (rsp[2] != 0x00) {
+                char eb[256];
+                snprintf(eb, sizeof(eb), "Sektör silme hatası (0xF8 page=0x%02X @0x%04X): kod 0x%02X.", sec.pageNum, sec.addr, rsp[2]);
+                stageErr = eb;
+                return false;
+            }
+
+            for (uint16_t off = 0; off < sec.size; off += 2) {
+                uint8_t b0 = targetBuf[sec.flatOffset + off];
+                uint8_t b1 = targetBuf[sec.flatOffset + off + 1];
+                if (b0 == 0xFF && b1 == 0xFF) continue;
+                uint16_t wordAddr = (uint16_t)(sec.addr + off);
+                const uint8_t progReq[8] = {
+                    ecuId, 0xDA, memType, sec.pageNum,
+                    (uint8_t)((wordAddr >> 8) & 0xFF), (uint8_t)(wordAddr & 0xFF), b0, b1
+                };
+                if (!TxPblSblDiag_Locked(chan, proto, progReq) ||
+                    !WaitPblSblFrameOnChan_Locked(chan, [ecuId](uint32_t, const uint8_t* d){ return d[0] == ecuId && d[1] == 0xDB; }, rsp, rspCid, 1500, seen)) {
+                    char eb[256];
+                    snprintf(eb, sizeof(eb), "Kelime yazma zaman aşımı (0xDA page=0x%02X @0x%04X).", sec.pageNum, wordAddr);
+                    stageErr = eb;
+                    return false;
+                }
+                if (rsp[2] != 0x00) {
+                    char eb[256];
+                    snprintf(eb, sizeof(eb), "Kelime yazma hatası (0xDA page=0x%02X @0x%04X): kod 0x%02X.", sec.pageNum, wordAddr, rsp[2]);
+                    stageErr = eb;
+                    return false;
+                }
+                outWordsWritten++;
+            }
+
+            int pct = 65 + (int)(((s + 1) * 20) / limit);
+            if (((s + 1) % 4 == 0) || (s + 1 == limit) || limit <= 8) {
+                char wb[96];
+                snprintf(wb, sizeof(wb), "[YAZMA] Sektör %u/%u (0x%02X:0x%04X) programlandı",
+                         (unsigned)(s + 1), (unsigned)limit, sec.pageNum, sec.addr);
+                AppendSblJobLog(wb, pct, "Sektör Yazılıyor");
+            }
+        }
+
+        AppendSblJobLog("[DOĞRULAMA] Değişen bloklar ECU üzerinden geri okunup karşılaştırılıyor...", 88, "Geri Okuma Doğrulama");
+        size_t flatOff = 0;
+        for (size_t r = 0; r < regions.size(); r++) {
+            const SblMemRegion& reg = regions[r];
+            for (int p = 0; p < reg.pageCount; p++) {
+                uint8_t pageNum = (uint8_t)(reg.pageStart + p);
+                for (uint16_t off = 0; off < reg.pageSize; off += verifyChunkSize) {
+                    size_t cStart = flatOff + off;
+                    size_t cEnd = cStart + verifyChunkSize;
+                    bool touched = false;
+                    for (size_t s = 0; s < limit; s++) {
+                        size_t sStart = changedSectors[s].flatOffset;
+                        size_t sEnd = sStart + changedSectors[s].size;
+                        if (sStart < cEnd && sEnd > cStart) { touched = true; break; }
+                    }
+                    if (touched) {
+                        std::vector<uint8_t> rb;
+                        if (!SblReadChunk_Locked(chan, proto, ecuId, memType, pageNum, (uint16_t)(reg.addrStart + off), verifyChunkSize, rb, stageErr)) {
+                            return false;
+                        }
+                        if (memcmp(rb.data(), &targetBuf[cStart], verifyChunkSize) != 0) {
+                            char vb[256];
+                            snprintf(vb, sizeof(vb), "Geri okuma doğrulama uyuşmazlığı (page=0x%02X @0x%04X)!", pageNum, (unsigned)(reg.addrStart + off));
+                            stageErr = vb;
+                            return false;
+                        }
+                        memcpy(&outFullSnapshot[cStart], rb.data(), verifyChunkSize);
+                    }
+                }
+                flatOff += reg.pageSize;
+            }
+        }
+        return true;
+    };
+
+    size_t sectorsTouched = 0;
+    int wordsProgrammed = 0;
+    std::vector<uint8_t> verifiedSnapshot;
+    std::string stageErr;
+    if (!programAndVerify(effectiveTarget, changedSectors.size(), sectorsTouched, wordsProgrammed, verifiedSnapshot, stageErr)) {
+        if (sectorsTouched == 0) {
+            AppendSblJobLog("[HATA] " + stageErr + " -> Hiçbir sektör silinmeden işlem durduruldu; ECU belleği değişmedi.", 92, "Değişiklik Yok");
+            cleanupGuard.Cleanup();
+            outErr = stageErr + " [Hiçbir sektör silinmedi; ECU belleği değişmedi.]";
+            return false;
+        }
+        AppendSblJobLog("[HATA] " + stageErr + " -> Etkilenen " + std::to_string(sectorsTouched) +
+                        " sektör için SBL içi otomatik orijinal yedek geri yükleme (rollback) başlatılıyor...", 92, "Otomatik Geri Yükleme");
+        size_t rbTouched = 0;
+        int rbWords = 0;
+        std::vector<uint8_t> rbSnap;
+        std::string rbErr;
+        bool rbOk = programAndVerify(origData, sectorsTouched, rbTouched, rbWords, rbSnap, rbErr);
+        cleanupGuard.Cleanup();
+        outErr = stageErr + (rbOk ? " [OTOMATİK GERİ YÜKLEME BAŞARILI: Etkilenen sektörler orijinal yedekten geri yüklendi!]"
+                                  : (" [GERİ YÜKLEME HATASI: " + rbErr + " - Ön yedek: " + beforePath + "]"));
+        return false;
+    }
+
+    std::string verifiedName = spec.fileTag + "_" + info.hwNo + "_" + memUpper + "_" + ts + "_VERIFIED.bin";
+    std::string verifiedPath = backupDir + "\\" + verifiedName;
+    std::string ioErr;
+    SaveBinaryFileExact(verifiedPath, verifiedSnapshot, ioErr);
+    std::string afterSha = Sha256Hex(verifiedSnapshot.data(), verifiedSnapshot.size());
+
+    AppendSblJobLog("[ÇIKIŞ] ECU normal moda döndürülüyor (0xC8 / 0xFF 0xC8)...", 96, "ECU Reset");
+    cleanupGuard.Cleanup();
+    AppendSblJobLog("[TAMAM] " + std::to_string(changedSectors.size()) + " sektör (" + std::to_string(wordsProgrammed) + " kelime) yazıldı ve doğrulandı!", 100, "Tamamlandı");
+
+    std::ostringstream ss;
+    ss << "{\"success\":true,\"target\":\"" << EscapeJson(spec.key)
+       << "\",\"memKind\":\"" << memKind
+       << "\",\"hwNo\":\"" << info.hwNo
+       << "\",\"chip\":\"" << EscapeJson(info.chip.name)
+       << "\",\"partId\":\"" << ([&](){ char b[12]; sprintf(b, "0x%04X", info.partId); return std::string(b); })()
+       << "\",\"voltage\":" << std::fixed << std::setprecision(1) << volt
+       << ",\"changedSectors\":" << changedSectors.size()
+       << ",\"wordsProgrammed\":" << wordsProgrammed
+       << ",\"pblProtectedBytes\":" << pblDiffBytes
+       << ",\"beforeSha256\":\"" << beforeSha
+       << "\",\"afterSha256\":\"" << afterSha
+       << "\",\"beforeRelPath\":\"" << EscapeJson(beforeRelJson)
+       << "\",\"verifiedRelPath\":\"ecu_sbl_backups/" << EscapeJson(verifiedName)
+       << "\",\"message\":\"" << EscapeJson(spec.displayName) << " " << memUpper << " başarıyla yazıldı ve geri okuma ile doğrulandı.\"}";
+    outResultJson = ss.str();
+    return true;
+}
+
+static bool StartSblProbeJob(const std::string& targetKey, const std::vector<uint8_t>& pinBytes, std::string& outErr) {
+    SblEcuTargetSpec spec;
+    if (!GetSblTargetSpec(targetKey, spec)) {
+        outErr = "Geçersiz ECU hedefi: " + targetKey;
+        return false;
+    }
+    if (g_sblBusy.exchange(true)) {
+        outErr = "Zaten devam eden bir RAM-SBL işlemi var.";
+        return false;
+    }
+
+    uint64_t jobId = 0;
+    {
+        std::lock_guard<std::mutex> lk(g_sblJobMutex);
+        jobId = g_sblJob.jobId + 1;
+        g_sblJob = SblJobState();
+        g_sblJob.jobId = jobId;
+        g_sblJob.running = true;
+        g_sblJob.op = "probe";
+        g_sblJob.target = targetKey;
+        g_sblJob.memKind = "";
+        g_sblJob.stage = "Başlatılıyor";
+        g_sblJob.logs.push_back("[BAŞLAT] " + spec.displayName + " RAM-SBL canlılık testi (0xCC 0x00 0x00 salt-okunur)...");
+    }
+
+    std::thread([spec, pinBytes, jobId]() {
+        struct SblBusyGuard { ~SblBusyGuard() { g_sblBusy.store(false); } } busyGuard;
+        std::string err, resJson = "null";
+        bool ok = false;
+        {
+            std::lock_guard<std::mutex> vlock(g_vciMutex);
+            if (!g_vci.isConnected || g_vci.isSimulator || !g_vci.channelHsCan) {
+                err = "Araç veya J2534 donanımı bağlı değil.";
+            } else {
+                unsigned long chan = spec.useMsCan ? g_vci.channelMsCan : g_vci.channelHsCan;
+                unsigned long proto = spec.useMsCan ? g_vci.msProtocol : g_vci.hsProtocol;
+                MultiBusSblCleanupGuard guard(chan, proto, spec.ecuId);
+                SblOpenSessionInfo info;
+                uint8_t activeEcuId = spec.ecuId;
+                bool openOk = (spec.key == "ecm_hs")
+                    ? EcmSblSessionOpen_Locked(spec, guard, info, activeEcuId, 10, 85, err)
+                    : SblSessionOpen_Locked(spec, pinBytes, false, false, guard, info, 10, 85, err);
+                std::string ecmCfiSummary, ecmRegionSummary, ecmLiveCksStr;
+                uint8_t ecmDrvMode = 0;
+                if (openOk && spec.key == "ecm_hs") {
+                    EcmCfiGeometry geo;
+                    std::string cfiErr;
+                    if (EcmQueryCfiAndGeometry_Locked(chan, proto, activeEcuId, geo, cfiErr) && geo.valid) {
+                        ecmCfiSummary = geo.chipSummary;
+                        ecmRegionSummary = geo.regionSummary;
+                        ecmDrvMode = geo.drvMode;
+                        AppendSblJobLog("[CFI-OK] " + geo.chipSummary, 88, "CFI Flash Kimlik");
+                    } else {
+                        AppendSblJobLog("[CFI-UYARI] " + cfiErr, 88, "CFI Sorgu");
+                    }
+                    std::vector<uint8_t> cEnd, calEnd;
+                    int dBlk = 0;
+                    std::string rErr;
+                    if (EcmSblReadLinear_Locked(chan, proto, activeEcuId, 0x000FFE00U, 512U, cEnd, 89, 90, dBlk, rErr) &&
+                        EcmSblReadLinear_Locked(chan, proto, activeEcuId, 0x001FDE00U, 512U, calEnd, 90, 91, dBlk, rErr)) {
+                        char cb[96];
+                        sprintf(cb, "CodeCS=0x%08X · CalCS=0x%08X", ReadBe32At(&cEnd[0x17C]), ReadBe32At(&calEnd[0x178]));
+                        ecmLiveCksStr = cb;
+                        AppendSblJobLog("[CANLI-CS] " + ecmLiveCksStr, 91, "Mevcut Checksum");
+                    }
+                }
+                if (openOk) {
+                    AppendSblJobLog("[ÇIKIŞ] ECU normal moda döndürülüyor...", 92, "ECU Reset");
+                    guard.Cleanup();
+                    ok = true;
+                    char bPart[12], bM0[8], bM1[8], bFp[8], bEp[8], bFc[8], bEc[8], bNid[8];
+                    sprintf(bPart, "0x%04X", info.partId);
+                    sprintf(bM0, "0x%02X", info.memsiz0);
+                    sprintf(bM1, "0x%02X", info.memsiz1);
+                    sprintf(bFp, "0x%02X", info.fprot);
+                    sprintf(bEp, "0x%02X", info.eprot);
+                    sprintf(bFc, "0x%02X", info.fclkdiv);
+                    sprintf(bEc, "0x%02X", info.eclkdiv);
+                    sprintf(bNid, "0x%02X", activeEcuId);
+                    std::ostringstream ss;
+                    ss << "{\"success\":true,\"target\":\"" << EscapeJson(spec.key)
+                       << "\",\"activeEcuId\":\"" << bNid
+                       << "\",\"hwNo\":\"" << info.hwNo
+                       << "\",\"chip\":\"" << EscapeJson(info.chip.name)
+                       << "\",\"partId\":\"" << bPart
+                       << "\",\"memsiz0\":\"" << bM0 << "\",\"memsiz1\":\"" << bM1
+                       << "\",\"fprot\":\"" << bFp << "\",\"eprot\":\"" << bEp
+                       << "\",\"fclkdiv\":\"" << bFc << "\",\"eclkdiv\":\"" << bEc
+                       << "\",\"eepromSize\":" << info.chip.eepromTotalSize
+                       << ",\"flashSize\":" << info.chip.flashTotalSize
+                       << ",\"allowFlashWrite\":" << (info.chip.allowFlashWrite ? "true" : "false")
+                       << ",\"sblSha256\":\"" << info.sblSha256
+                       << "\",\"ecmCfi\":\"" << EscapeJson(ecmCfiSummary)
+                       << "\",\"ecmRegions\":\"" << EscapeJson(ecmRegionSummary)
+                       << "\",\"ecmDrvMode\":" << (unsigned)ecmDrvMode
+                       << ",\"ecmLiveChecksums\":\"" << EscapeJson(ecmLiveCksStr)
+                       << "\",\"message\":\"" << EscapeJson(spec.displayName) << " RAM-SBL bağlantısı doğrulandı (" << info.chip.name << " · Node " << bNid << ").\"}";
+                    resJson = ss.str();
+                    AppendSblJobLog("[TAMAM] Probe başarılı: " + info.chip.name + " HW=" + info.hwNo + " Node=" + std::string(bNid), 100, "Tamamlandı");
+                } else {
+                    guard.Cleanup();
+                    AppendSblJobLog("[HATA] " + err, -1, "Hata");
+                }
+            }
+        }
+        std::lock_guard<std::mutex> lk(g_sblJobMutex);
+        if (g_sblJob.jobId == jobId) {
+            g_sblJob.running = false;
+            g_sblJob.finished = true;
+            g_sblJob.ok = ok;
+            if (ok) g_sblJob.progress = 100;
+            g_sblJob.error = err;
+            g_sblJob.resultJson = resJson;
+        }
+    }).detach();
+    return true;
+}
+
+static bool StartSblReadJob(const std::string& targetKey, const std::string& memKind,
+                            const std::vector<uint8_t>& pinBytes, std::string& outErr) {
+    SblEcuTargetSpec spec;
+    if (!GetSblTargetSpec(targetKey, spec)) {
+        outErr = "Geçersiz ECU hedefi: " + targetKey;
+        return false;
+    }
+    if (targetKey == "ecm_hs") {
+        if (memKind == "eeprom") {
+            outErr = "ECM (EDC16C34) için OBD üzerinden 95640 EEPROM okuma desteklenmez; 'Tam Flash (2.0 MB)' veya 'Hızlı Kalibrasyon (256 KB)' seçin.";
+            return false;
+        }
+        if (memKind != "flash" && memKind != "cal" && memKind != "all") {
+            outErr = "ECM için geçersiz bellek türü (flash / cal).";
+            return false;
+        }
+    } else if (memKind != "eeprom" && memKind != "flash" && memKind != "all") {
+        outErr = "Geçersiz bellek türü (eeprom / flash / all).";
+        return false;
+    }
+    if (g_sblBusy.exchange(true)) {
+        outErr = "Zaten devam eden bir RAM-SBL işlemi var.";
+        return false;
+    }
+
+    uint64_t jobId = 0;
+    {
+        std::lock_guard<std::mutex> lk(g_sblJobMutex);
+        jobId = g_sblJob.jobId + 1;
+        g_sblJob = SblJobState();
+        g_sblJob.jobId = jobId;
+        g_sblJob.running = true;
+        g_sblJob.op = "read";
+        g_sblJob.target = targetKey;
+        g_sblJob.memKind = memKind;
+        g_sblJob.stage = "Başlatılıyor";
+        g_sblJob.logs.push_back("[BAŞLAT] " + spec.displayName + " salt-okunur RAM-SBL okuma (" + memKind + ")...");
+    }
+
+    std::thread([spec, memKind, pinBytes, jobId]() {
+        struct SblBusyGuard { ~SblBusyGuard() { g_sblBusy.store(false); } } busyGuard;
+        std::string err, resJson = "null";
+        bool ok = false;
+        {
+            std::lock_guard<std::mutex> vlock(g_vciMutex);
+            if (!g_vci.isConnected || g_vci.isSimulator || !g_vci.channelHsCan) {
+                err = "Araç veya J2534 donanımı bağlı değil.";
+            } else {
+                std::string backupDir = GetExeDir() + "\\backups\\ecu_sbl_backups";
+                if (!EnsureDirectoryRecursive(backupDir)) {
+                    err = "Yedek klasörü oluşturulamadı: " + backupDir;
+                } else {
+                    unsigned long chan = spec.useMsCan ? g_vci.channelMsCan : g_vci.channelHsCan;
+                    unsigned long proto = spec.useMsCan ? g_vci.msProtocol : g_vci.hsProtocol;
+                    MultiBusSblCleanupGuard guard(chan, proto, spec.ecuId);
+                    SblOpenSessionInfo info;
+                    if (spec.key == "ecm_hs") {
+                        uint8_t activeEcuId = spec.ecuId;
+                        if (EcmSblSessionOpen_Locked(spec, guard, info, activeEcuId, 5, 22, err)) {
+                            std::string effKind = (memKind == "cal") ? "cal" : "flash";
+                            uint32_t readStart = (effKind == "cal") ? 0x001C0000U : 0x00000000U;
+                            uint32_t readLen = (effKind == "cal") ? 262144U : 2097152U;
+                            std::vector<uint8_t> flBytes;
+                            int flBlocks = 0;
+                            bool readOk = EcmSblReadLinear_Locked(chan, proto, activeEcuId, readStart, readLen, flBytes, 23, 93, flBlocks, err);
+                            Edc16ImageInfo ei;
+                            std::vector<std::string> savedFileJsons;
+                            if (readOk) {
+                                ei = AnalyzeEdc16FlashImage(flBytes);
+                                std::string swLabel = !ei.appSw.empty() ? ei.appSw : (!ei.bootSw.empty() ? ei.bootSw : "--");
+                                char nodeHex[8]; sprintf(nodeHex, "0x%02X", activeEcuId);
+                                std::string ts = MakeTimestampString();
+                                std::string fname = "ECM_EDC16_" + std::string(nodeHex) + "_" + info.hwNo + "_" +
+                                                    (effKind == "cal" ? "CAL256K_" : "FLASH_") + ts + ".bin";
+                                std::string fpath = backupDir + "\\" + fname;
+                                if (!SaveBinaryFileExact(fpath, flBytes, err)) {
+                                    readOk = false;
+                                } else {
+                                    std::string sha = Sha256Hex(flBytes.data(), flBytes.size());
+                                    std::ostringstream fs;
+                                    fs << "{\"kind\":\"" << effKind << "\",\"name\":\"" << EscapeJson(fname)
+                                       << "\",\"relPath\":\"ecu_sbl_backups/" << EscapeJson(fname)
+                                       << "\",\"size\":" << flBytes.size()
+                                       << ",\"blockCount\":" << flBlocks
+                                       << ",\"sha256\":\"" << sha << "\"}";
+                                    savedFileJsons.push_back(fs.str());
+                                    AppendSblJobLog("[KAYIT] ECM yedek kaydedildi: " + fname + " (" + std::to_string(flBytes.size()) +
+                                                    " B) · SW=" + swLabel +
+                                                    " · Bosch CalCS=" + (ei.calCksValid ? "PASS" : "FAIL"),
+                                                    95, "ECM Yedeği Kaydedildi");
+                                }
+                            }
+                            AppendSblJobLog("[ÇIKIŞ] ECM normal moda döndürülüyor...", 97, "ECU Reset");
+                            guard.Cleanup();
+                            if (readOk) {
+                                ok = true;
+                                char bPart[12], bNid[8];
+                                sprintf(bPart, "0x%04X", info.partId);
+                                sprintf(bNid, "0x%02X", activeEcuId);
+                                std::string swLabel = !ei.appSw.empty() ? ei.appSw : (!ei.bootSw.empty() ? ei.bootSw : "");
+                                std::ostringstream ss;
+                                ss << "{\"success\":true,\"target\":\"ecm_hs\""
+                                   << ",\"activeEcuId\":\"" << bNid
+                                   << "\",\"memKind\":\"" << effKind
+                                   << "\",\"hwNo\":\"" << info.hwNo
+                                   << "\",\"chip\":\"" << EscapeJson(info.chip.name)
+                                   << "\",\"partId\":\"" << bPart
+                                   << "\",\"edc16Sw\":\"" << EscapeJson(swLabel)
+                                   << "\",\"edc16CodeCksValid\":" << (ei.codeCksValid ? "true" : "false")
+                                   << ",\"edc16CalCksValid\":" << (ei.calCksValid ? "true" : "false")
+                                   << ",\"savedFiles\":[";
+                                for (size_t i = 0; i < savedFileJsons.size(); i++) {
+                                    if (i > 0) ss << ",";
+                                    ss << savedFileJsons[i];
+                                }
+                                ss << "],\"message\":\"ECM (EDC16C34 · Node " << bNid << ") " << (effKind == "cal" ? "256 KB Kalibrasyon" : "2.0 MB Flash") << " yedeği başarıyla alındı.\"}";
+                                resJson = ss.str();
+                                AppendSblJobLog("[TAMAM] ECM Flash okuma başarıyla tamamlandı.", 100, "Tamamlandı");
+                            } else {
+                                AppendSblJobLog("[HATA] " + err, -1, "Hata");
+                            }
+                        } else {
+                            guard.Cleanup();
+                            AppendSblJobLog("[HATA] " + err, -1, "Hata");
+                        }
+                    } else if (SblSessionOpen_Locked(spec, pinBytes, false, false, guard, info, 5, 25, err)) {
+                        bool doEe = (memKind == "eeprom" || memKind == "all");
+                        bool doFl = (memKind == "flash" || memKind == "all");
+                        std::string ts = MakeTimestampString();
+                        std::vector<std::string> savedFileJsons;
+
+                        bool readOk = true;
+                        if (doEe) {
+                            std::vector<uint8_t> eeBytes;
+                            int eePages = 0;
+                            int eeEndPct = doFl ? 45 : 90;
+                            if (!SblReadMemory_Locked(chan, proto, spec.ecuId, info.chip, false, eeBytes, 26, eeEndPct, eePages, err)) {
+                                readOk = false;
+                            } else {
+                                std::string fname = spec.fileTag + "_" + info.hwNo + "_EEPROM_" + ts + ".bin";
+                                std::string fpath = backupDir + "\\" + fname;
+                                if (!SaveBinaryFileExact(fpath, eeBytes, err)) {
+                                    readOk = false;
+                                } else {
+                                    std::string sha = Sha256Hex(eeBytes.data(), eeBytes.size());
+                                    std::ostringstream fs;
+                                    fs << "{\"kind\":\"eeprom\",\"name\":\"" << EscapeJson(fname)
+                                       << "\",\"relPath\":\"ecu_sbl_backups/" << EscapeJson(fname)
+                                       << "\",\"size\":" << eeBytes.size()
+                                       << ",\"pageCount\":" << eePages
+                                       << ",\"sha256\":\"" << sha << "\"}";
+                                    savedFileJsons.push_back(fs.str());
+                                    AppendSblJobLog("[KAYIT] EEPROM kaydedildi: " + fname + " (" + std::to_string(eeBytes.size()) + " B)", eeEndPct, "EEPROM Kaydedildi");
+                                }
+                            }
+                        }
+                        if (readOk && doFl) {
+                            std::vector<uint8_t> flBytes;
+                            int flPages = 0;
+                            int flStartPct = doEe ? 46 : 26;
+                            if (!SblReadMemory_Locked(chan, proto, spec.ecuId, info.chip, true, flBytes, flStartPct, 92, flPages, err)) {
+                                readOk = false;
+                            } else {
+                                std::string fname = spec.fileTag + "_" + info.hwNo + "_FLASH_" + ts + ".bin";
+                                std::string fpath = backupDir + "\\" + fname;
+                                if (!SaveBinaryFileExact(fpath, flBytes, err)) {
+                                    readOk = false;
+                                } else {
+                                    std::string sha = Sha256Hex(flBytes.data(), flBytes.size());
+                                    std::ostringstream fs;
+                                    fs << "{\"kind\":\"flash\",\"name\":\"" << EscapeJson(fname)
+                                       << "\",\"relPath\":\"ecu_sbl_backups/" << EscapeJson(fname)
+                                       << "\",\"size\":" << flBytes.size()
+                                       << ",\"pageCount\":" << flPages
+                                       << ",\"sha256\":\"" << sha << "\"}";
+                                    savedFileJsons.push_back(fs.str());
+                                    AppendSblJobLog("[KAYIT] Flash kaydedildi: " + fname + " (" + std::to_string(flBytes.size()) + " B)", 94, "Flash Kaydedildi");
+                                }
+                            }
+                        }
+
+                        AppendSblJobLog("[ÇIKIŞ] ECU normal moda döndürülüyor...", 96, "ECU Reset");
+                        guard.Cleanup();
+                        if (readOk) {
+                            ok = true;
+                            char bPart[12]; sprintf(bPart, "0x%04X", info.partId);
+                            std::ostringstream ss;
+                            ss << "{\"success\":true,\"target\":\"" << EscapeJson(spec.key)
+                               << "\",\"memKind\":\"" << memKind
+                               << "\",\"hwNo\":\"" << info.hwNo
+                               << "\",\"chip\":\"" << EscapeJson(info.chip.name)
+                               << "\",\"partId\":\"" << bPart
+                               << "\",\"savedFiles\":[";
+                            for (size_t i = 0; i < savedFileJsons.size(); i++) {
+                                if (i > 0) ss << ",";
+                                ss << savedFileJsons[i];
+                            }
+                            ss << "],\"message\":\"" << EscapeJson(spec.displayName) << " bellek yedeği başarıyla alındı.\"}";
+                            resJson = ss.str();
+                            AppendSblJobLog("[TAMAM] Bellek okuma başarıyla tamamlandı.", 100, "Tamamlandı");
+                        } else {
+                            AppendSblJobLog("[HATA] " + err, -1, "Hata");
+                        }
+                    } else {
+                        guard.Cleanup();
+                        AppendSblJobLog("[HATA] " + err, -1, "Hata");
+                    }
+                }
+            }
+        }
+        std::lock_guard<std::mutex> lk(g_sblJobMutex);
+        if (g_sblJob.jobId == jobId) {
+            g_sblJob.running = false;
+            g_sblJob.finished = true;
+            g_sblJob.ok = ok;
+            if (ok) g_sblJob.progress = 100;
+            g_sblJob.error = err;
+            g_sblJob.resultJson = resJson;
+        }
+    }).detach();
+    return true;
+}
+
+static bool StartSblWriteJob(const std::string& targetKey, const std::string& memKind,
+                             const std::vector<uint8_t>& pinBytes,
+                             const std::vector<uint8_t>& uploadedData,
+                             const std::string& fileName,
+                             bool allowUnmeasuredVoltage,
+                             bool autoFixChecksums,
+                             const std::string& fastRefRelPath,
+                             std::string& outErr) {
+    SblEcuTargetSpec spec;
+    if (!GetSblTargetSpec(targetKey, spec)) {
+        outErr = "Geçersiz ECU hedefi: " + targetKey;
+        return false;
+    }
+    if (targetKey == "ecm_hs") {
+        if (memKind != "flash" && memKind != "cal") {
+            outErr = "ECM (EDC16C34) OBD yazma için bellek türü 'flash' (2.0 MB) veya 'cal' (256 KB) olmalıdır.";
+            return false;
+        }
+    } else if (memKind != "eeprom" && memKind != "flash") {
+        outErr = "Yazma için bellek türü 'eeprom' veya 'flash' olmalıdır.";
+        return false;
+    }
+    if (g_sblBusy.exchange(true)) {
+        outErr = "Zaten devam eden bir RAM-SBL işlemi var.";
+        return false;
+    }
+
+    uint64_t jobId = 0;
+    {
+        std::lock_guard<std::mutex> lk(g_sblJobMutex);
+        jobId = g_sblJob.jobId + 1;
+        g_sblJob = SblJobState();
+        g_sblJob.jobId = jobId;
+        g_sblJob.running = true;
+        g_sblJob.op = "write";
+        g_sblJob.target = targetKey;
+        g_sblJob.memKind = memKind;
+        g_sblJob.stage = "Başlatılıyor";
+        g_sblJob.logs.push_back("[BAŞLAT] " + spec.displayName + " korumalı diff-yazma (" + memKind + ", " +
+                                std::to_string(uploadedData.size()) + " B)...");
+    }
+
+    std::thread([spec, memKind, pinBytes, uploadedData, fileName, allowUnmeasuredVoltage, autoFixChecksums, fastRefRelPath, jobId]() {
+        struct SblBusyGuard { ~SblBusyGuard() { g_sblBusy.store(false); } } busyGuard;
+        std::string err, errCode, resJson = "null";
+        bool ok = false;
+        {
+            std::lock_guard<std::mutex> vlock(g_vciMutex);
+            ok = SblExecuteWrite_Locked(spec, memKind, pinBytes, uploadedData, fileName, allowUnmeasuredVoltage, autoFixChecksums, fastRefRelPath, resJson, errCode, err);
+            if (!ok) {
+                AppendSblJobLog("[HATA] " + err, -1, "Hata");
+            }
+        }
+        std::lock_guard<std::mutex> lk(g_sblJobMutex);
+        if (g_sblJob.jobId == jobId) {
+            g_sblJob.running = false;
+            g_sblJob.finished = true;
+            g_sblJob.ok = ok;
+            if (ok) g_sblJob.progress = 100;
+            g_sblJob.error = err;
+            g_sblJob.errorCode = errCode;
+            g_sblJob.resultJson = resJson;
+        }
+    }).detach();
+    return true;
+}
 
 // ============================================================================
 static int RunOfflineSelfTests() {
@@ -5174,28 +8106,31 @@ static int RunOfflineSelfTests() {
     chk(Sha256Hex((const uint8_t*)"abc", 3) == "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD",
         "SHA-256 'abc' vector");
 
-    // Test 2: Base64 round-trip
+    // Test 2: Base64 binary round-trip & invalid input rejection
     {
         bool b64Ok = true;
         std::vector<uint8_t> bin(512);
         for (size_t i = 0; i < bin.size(); i++) bin[i] = (uint8_t)((i * 37 + 13) & 0xFF);
-        std::string enc = Base64Encode(bin.data(), bin.size());
         std::vector<uint8_t> dec;
-        if (!Base64Decode(enc, dec) || dec != bin) b64Ok = false;
-        chk(b64Ok, "Base64 binary round-trip");
+        if (!Base64Decode(Base64Encode(bin.data(), bin.size()), dec) || dec != bin) b64Ok = false;
+        std::vector<uint8_t> badDec;
+        if (Base64Decode("ABC", badDec) || Base64Decode("AB!D", badDec)) b64Ok = false;
+        chk(b64Ok, "Base64 binary round-trip & invalid rejection");
     }
 
-    // Test 3: Path traversal & extension guard on ValidateBackupRelPath
+    // Test 3: Path traversal guard on ValidateBackupRelPath
     {
         std::string nRel, fPath, pErr;
         bool bad1 = !ValidateBackupRelPath("../secret.bin", nRel, fPath, pErr);
         bool bad2 = !ValidateBackupRelPath("a/../../b.bin", nRel, fPath, pErr);
         bool bad3 = !ValidateBackupRelPath("C:\\Windows\\System32\\cmd.exe", nRel, fPath, pErr);
-        bool badExt = !ValidateBackupRelPath("SAMPLE_CEM/dump/readme.txt", nRel, fPath, pErr);
-        chk(bad1 && bad2 && bad3 && badExt, "ValidateBackupRelPath traversal & extension guard");
+        bool bad4 = !ValidateBackupRelPath("notes.txt", nRel, fPath, pErr);
+        bool goodSyntax = !ValidateBackupRelPath("SAMPLE_CEM/dump/CEM_31254749_EEPROM.bin", nRel, fPath, pErr) &&
+                          (pErr.find("bulunamad") != std::string::npos);
+        chk(bad1 && bad2 && bad3 && bad4 && goodSyntax, "ValidateBackupRelPath traversal guard");
     }
 
-    // Test 4: P1 CarConfig checksum & critical HW byte policy lock
+    // Test 4: P1 CarConfig checksum, Critical HW lock & all 6 OEM JC (Byte 35) modes
     {
         uint8_t cc[142];
         memset(cc, 0x01, sizeof(cc));
@@ -5203,11 +8138,113 @@ static int RunOfflineSelfTests() {
         cc[1] = CalculateP1CarConfigChecksum(cc);
         std::string pErr;
         bool blocked = !ValidateP1ByteUpdatesPolicy({ std::make_pair((size_t)2, (uint8_t)0x02) }, false, pErr);
-        bool allowed = ValidateP1ByteUpdatesPolicy({ std::make_pair((size_t)35, (uint8_t)0x02) }, false, pErr);
-        chk(blocked && allowed && cc[0] == 0x8C, "P1 CarConfig checksum & critical HW policy lock");
+        bool allowed = ValidateP1ByteUpdatesPolicy({ std::make_pair((size_t)35, (uint8_t)0x06) }, false, pErr);
+        bool jcOk = true;
+        for (int ui = 0; ui < 6; ui++) {
+            size_t bi = 0;
+            uint8_t nr = 0;
+            uint8_t expectedRaw = (uint8_t)(ui + 1);
+            if (!MapUiFeatureToP1ByteUpdate("DRL_MODE", ui, 0x02, bi, nr) || bi != 35 || nr != expectedRaw) jcOk = false;
+            if (P1RawToUiValue("DRL_MODE", expectedRaw) != ui) jcOk = false;
+        }
+        jcOk = jcOk &&
+               DescribeP1CarConfigValueEn(35, 0x01).find("ZERO/DIP") != std::string::npos &&
+               DescribeP1CarConfigValueEn(35, 0x06).find("DRL DA") != std::string::npos &&
+               DescribeP1CarConfigValueTr(35, 0x02).find("STDLIGHT") != std::string::npos;
+        chk(blocked && allowed && jcOk && cc[0] == 0x8C, "P1 CarConfig checksum, HW lock & 6-mode JC (Byte 35)");
     }
 
-    // Test 5: Synthetic 2.0 MB Bosch EDC16C34 block checksum verification
+    // Test 5: Embedded RAM-SBL payload verification (all 4 targets: cem_hs, cem_ls, dim, ecm_hs)
+    {
+        const char* hcTargets[3] = { "cem_hs", "cem_ls", "dim" };
+        for (int ti = 0; ti < 3; ti++) {
+            SblEcuTargetSpec sp;
+            bool spOk = GetSblTargetSpec(hcTargets[ti], sp);
+            std::vector<std::pair<uint16_t, std::vector<uint8_t>>> recs;
+            std::string sha, err;
+            bool hexOk = spOk && LoadAndVerifySblHexFile(sp.sblRelPath, sp.sblSha256, recs, sha, err);
+            chk(hexOk && !recs.empty() && sha == sp.sblSha256,
+                std::string("Embedded SBL verify [") + hcTargets[ti] + "] " + (hexOk ? sha.substr(0, 16) : err));
+        }
+        SblEcuTargetSpec ecmSp;
+        bool ecmSpOk = GetSblTargetSpec("ecm_hs", ecmSp);
+        std::vector<std::pair<uint32_t, std::vector<uint8_t>>> ecmRecs;
+        std::string ecmSha, ecmErr;
+        bool ecmHexOk = ecmSpOk && LoadAndVerifySblHexFile32(ecmSp.sblRelPath, ecmSp.sblSha256, 0x007FC000U, 0x007FFBFFU, ecmRecs, ecmSha, ecmErr);
+        chk(ecmHexOk && !ecmRecs.empty() && ecmSha == ecmSp.sblSha256,
+            std::string("Embedded SBL verify [ecm_hs] ") + (ecmHexOk ? ecmSha.substr(0, 16) : ecmErr));
+
+        SblChipProfile cpX256, cpX384, cpHz256, cpDg128;
+        SblHwProfile hwDim, hwCemHs, hwCemLs, hwEcm;
+        bool profOk = GetSblChipProfile("MC9S12XDT256", cpX256) && cpX256.flashTotalSize == 262144 && cpX256.allowFlashWrite &&
+                      GetSblChipProfile("MC9S12XDT384", cpX384) && cpX384.flashTotalSize == 393216 && cpX384.allowFlashWrite &&
+                      GetSblChipProfile("MC9S12HZ256", cpHz256) && cpHz256.flashTotalSize == 262144 && cpHz256.allowFlashWrite &&
+                      GetSblChipProfile("MC9S12DG128B", cpDg128) && cpDg128.flashTotalSize == 131072 && !cpDg128.allowFlashWrite &&
+                      LookupSblHwProfile("dim", "000031296236", hwDim) &&
+                      LookupSblHwProfile("cem_hs", "000031254749", hwCemHs) &&
+                      LookupSblHwProfile("cem_ls", "000031254749", hwCemLs) &&
+                      LookupSblHwProfile("ecm_hs", "000031211076", hwEcm);
+        chk(profOk, "SBL chip layouts & HW profile lookups (CEM/CEML/DIM/ECM)");
+    }
+
+    // Test 6: Synthetic PlanSblDiffWrite safety checks (PBL protection, FSEC lock, DG128B block, DIM 4B EEPROM diff)
+    {
+        SblChipProfile cpX256, cpHz256, cpDg128;
+        GetSblChipProfile("MC9S12XDT256", cpX256);
+        GetSblChipProfile("MC9S12HZ256", cpHz256);
+        GetSblChipProfile("MC9S12DG128B", cpDg128);
+
+        std::vector<uint8_t> synFlash(262144, 0xFF);
+        synFlash[262144 - 0xF1] = 0xFE; // FSEC unlocked
+        std::vector<uint8_t> modFlash = synFlash;
+        modFlash[0x03C100 + 35] = 0x06; // Sector 0 JC update
+        modFlash[0x03FFFF] ^= 0xFF;     // Mutate protected PBL tail (last 2 KB)
+        std::vector<uint8_t> eff;
+        std::vector<SblChangedSector> secs;
+        size_t pblDiff = 0; std::string perr;
+        bool p1Ok = PlanSblDiffWrite(cpX256, true, synFlash, modFlash, eff, secs, pblDiff, perr) &&
+                    secs.size() == 1 && secs[0].pageNum == 0xFF && secs[0].addr == 0x8000 && secs[0].size == 1024 &&
+                    pblDiff == 1 && memcmp(&eff[262144 - 2048], &synFlash[262144 - 2048], 2048) == 0;
+
+        std::vector<uint8_t> badFsec = synFlash;
+        badFsec[262144 - 0xF1] = 0xFC;
+        bool fsecBlocked = !PlanSblDiffWrite(cpX256, true, synFlash, badFsec, eff, secs, pblDiff, perr) &&
+                           perr.find("FSEC") != std::string::npos;
+
+        std::vector<uint8_t> dgOrig(131072, 0xFF);
+        dgOrig[131072 - 0xF1] = 0xFE;
+        bool dgBlocked = !PlanSblDiffWrite(cpDg128, true, dgOrig, dgOrig, eff, secs, pblDiff, perr);
+
+        std::vector<uint8_t> synDim(2048, 0xFF);
+        std::vector<uint8_t> modDim = synDim;
+        modDim[0x0011] = 0x5A;
+        bool dimOk = PlanSblDiffWrite(cpHz256, false, synDim, modDim, eff, secs, pblDiff, perr) &&
+                     secs.size() == 1 && secs[0].pageNum == 0x00 && secs[0].addr == 0x0810 && secs[0].size == 4;
+
+        chk(p1Ok && fsecBlocked && dgBlocked && dimOk,
+            "Synthetic PlanSblDiffWrite (1KB diff, PBL tail guard, FSEC guard, DG128B lock, 4B DIM EEPROM diff)");
+    }
+
+    // Test 7: Synthetic 4096-byte UPA-USB DIM EEPROM normalization & CROSS_ECU_GUARD
+    {
+        std::vector<uint8_t> upa(4096, 0xFF);
+        for (size_t i = 0; i < 51; i++) {
+            size_t off = 0x0200 + i * 4;
+            uint16_t v = (uint16_t)((i < 43) ? 2332 : 2331);
+            upa[off] = 0x00; upa[off + 1] = 0x00;
+            upa[off + 2] = (uint8_t)(v >> 8); upa[off + 3] = (uint8_t)(v & 0xFF);
+        }
+        const uint8_t tag[6] = { 0x00, 0x00, 0x31, 0x29, 0x62, 0x28 };
+        for (size_t i = 0; i < 6; i++) upa[0x07E0 + i] = tag[i];
+        ResolvedExternalEcuImage rUpa, rUpaOnCem;
+        bool okUpa = ResolveExternalEcuImage(upa, "sample_dim_upa.bin", "auto", "cem_hs", "auto", rUpa) &&
+                     rUpa.targetKey == "dim" && rUpa.flatData.size() == 2048;
+        bool blockedCem = !ResolveExternalEcuImage(upa, "sample_dim_upa.bin", "cem_hs", "cem_hs", "eeprom", rUpaOnCem) &&
+                          rUpaOnCem.error.find("CROSS_ECU_GUARD") != std::string::npos;
+        chk(okUpa && blockedCem, "UPA-USB 4KB->2KB DIM normalization & CROSS_ECU_GUARD");
+    }
+
+    // Test 8: Synthetic 2.0 MB Bosch EDC16C34 block checksum verification
     {
         std::vector<uint8_t> img(2097152, 0xFF);
         auto fixBlock = [&](size_t s, size_t e, size_t cw) {
@@ -5231,14 +8268,14 @@ static int RunOfflineSelfTests() {
             "Synthetic Bosch EDC16C34 32-bit BE block checksum verifier");
     }
 
-    // Test 6: Module-aware DTC & Service reference lookup
+    // Test 9: Module-aware DTC & Service reference lookup
     {
-        ResolvedDtcReference wrongModule = ResolveDtcReference("CEM-1A53", "ECM");
-        std::string limited = BuildServiceReferenceResponse("{\"limit\":500}");
-        chk(!wrongModule.found && wrongModule.matches.empty() &&
-            GetJsonInt(limited, "total", 0) == 80 && GetJsonInt(limited, "limit", 0) == 0,
-            "Service reference module disambiguation & 80-record catalog");
-        chk(IsServiceReferenceRoutine("VCC-123456-1") &&
+        std::string throttle = BuildServiceReferenceResponse("{\"query\":\"VCC-136945-1\",\"limit\":1}");
+        std::string limited = BuildServiceReferenceResponse("{\"limit\":1000}");
+        chk(GetJsonInt(limited, "total", 0) == 80 && throttle.find("VCC-136945-1") != std::string::npos,
+            "Service reference 80-record catalog & lookup");
+        chk(IsServiceReferenceRoutine("VCC-123456-1") && IsServiceReferenceRoutine("REF:VCC-136945-1") &&
+            !IsServiceReferenceRoutine("eta_adapt") &&
             GetJsonString(BuildServiceReferenceOnlyResponse("VCC-123456-1"), "errorCode") == "REFERENCE_ONLY",
             "VCC reference-only routines cannot become CAN commands");
     }
@@ -6714,8 +9751,7 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
             bool ok = false;
             {
                 std::lock_guard<std::mutex> vlock(g_vciMutex);
-                ok = false;
-                jsonResp = "{\"success\":false,\"errorCode\":\"PROPRIETARY_SBL_MODULE\",\"error\":\"Live P1 CEM Sector-0 RAM-SBL write requires the official prebuilt 6-tab release binary.\"}";
+                ok = ExecuteP1Sector0CarConfigWrite_Locked(pinBytes, updates, allowCriticalHw, allowUnmeasuredVoltage, finalCc142, jsonResp);
             }
             if (ok && finalCc142.size() == 142 && finalCc142[0] == 0x8C) {
                 std::lock_guard<std::mutex> clk(g_carMutex);
@@ -6779,8 +9815,8 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
                                 uint8_t curRaw = (3 + dummyIdx < rxCcd.size()) ? rxCcd[3 + dummyIdx] : 0x01;
                                 size_t bIdx = 0; uint8_t newRaw = 0;
                                 MapUiFeatureToP1ByteUpdate(feature, val, curRaw, bIdx, newRaw);
-                                ok = false;
-                                jsonResp = "{\"success\":false,\"errorCode\":\"PROPRIETARY_SBL_MODULE\",\"error\":\"Live P1 CEM Sector-0 RAM-SBL write requires the official prebuilt 6-tab release binary.\"}";
+                                ok = ExecuteP1Sector0CarConfigWrite_Locked(
+                                    pinBytes, { std::make_pair(bIdx, newRaw) }, false, allowUnmeasuredVoltage, finalCc142, jsonResp);
                             }
                         }
                     }
@@ -7010,8 +10046,77 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
         }
     }
     // 16. RAM-SBL ECU Memory Read & Guarded Write (DIM 0x51, CEM 0x50 HS-CAN, CEML 0x40 MS-CAN)
-    else if (endpoint == "/api/sbl_probe" || endpoint == "/api/sbl_read") {
-        jsonResp = "{\"success\":false,\"errorCode\":\"PROPRIETARY_SBL_MODULE\",\"error\":\"Tab 6 live RAM-SBL ECU read/write engine is excluded from the open-source tree. Download the official prebuilt 6-tab binary from GitHub Releases.\"}";
+    else if (endpoint == "/api/sbl_probe") {
+        std::string targetKey = GetJsonString(body, "target");
+        std::string pinCode = GetJsonString(body, "pin");
+        std::vector<uint8_t> pinBytes = ParseHexPinBytes(pinCode);
+        SblEcuTargetSpec spec;
+        if (!GetSblTargetSpec(targetKey, spec)) {
+            jsonResp = "{\"success\":false,\"error\":\"Geçersiz ECU hedefi (dim / cem_hs / cem_ls / ecm_hs).\"}";
+        } else {
+            bool preOk = true;
+            {
+                std::lock_guard<std::mutex> vlock(g_vciMutex);
+                if (!g_vci.isConnected || g_vci.isSimulator || !g_vci.channelHsCan) {
+                    jsonResp = "{\"success\":false,\"error\":\"Araç veya J2534 donanımı bağlı değil. Lütfen önce bağlanın.\"}";
+                    preOk = false;
+                } else if (spec.useMsCan && (!g_vci.hasMsCan || !g_vci.channelMsCan)) {
+                    jsonResp = "{\"success\":false,\"error\":\"MS-CAN (125 kbps, Pin 3/11) kanalı bu adaptörde aktif değil.\"}";
+                    preOk = false;
+                } else if (spec.needsPin && pinBytes.size() != 6) {
+                    jsonResp = "{\"success\":false,\"errorCode\":\"SECURITY_ACCESS_DENIED\",\"error\":\"CEM 0x50 için geçerli 6-byte (12 hex) PIN kodu girilmelidir.\"}";
+                    preOk = false;
+                }
+            }
+            if (preOk) {
+                std::string startErr;
+                if (StartSblProbeJob(targetKey, pinBytes, startErr)) {
+                    std::lock_guard<std::mutex> lk(g_sblJobMutex);
+                    jsonResp = "{\"success\":true,\"started\":true,\"jobId\":" + std::to_string(g_sblJob.jobId) + "}";
+                } else {
+                    jsonResp = "{\"success\":false,\"error\":\"" + EscapeJson(startErr) + "\"}";
+                }
+            }
+        }
+    }
+    else if (endpoint == "/api/sbl_read") {
+        std::string targetKey = GetJsonString(body, "target");
+        std::string memKind = GetJsonString(body, "memKind");
+        if (memKind.empty()) memKind = (targetKey == "ecm_hs") ? "flash" : "eeprom";
+        std::string pinCode = GetJsonString(body, "pin");
+        std::vector<uint8_t> pinBytes = ParseHexPinBytes(pinCode);
+        SblEcuTargetSpec spec;
+        if (!GetSblTargetSpec(targetKey, spec)) {
+            jsonResp = "{\"success\":false,\"error\":\"Geçersiz ECU hedefi (dim / cem_hs / cem_ls / ecm_hs).\"}";
+        } else if (targetKey == "ecm_hs" && memKind != "flash" && memKind != "cal" && memKind != "all") {
+            jsonResp = "{\"success\":false,\"error\":\"ECM için geçersiz bellek türü (flash / cal).\"}";
+        } else if (targetKey != "ecm_hs" && memKind != "eeprom" && memKind != "flash" && memKind != "all") {
+            jsonResp = "{\"success\":false,\"error\":\"Geçersiz bellek türü (eeprom / flash / all).\"}";
+        } else {
+            bool preOk = true;
+            {
+                std::lock_guard<std::mutex> vlock(g_vciMutex);
+                if (!g_vci.isConnected || g_vci.isSimulator || !g_vci.channelHsCan) {
+                    jsonResp = "{\"success\":false,\"error\":\"Araç veya J2534 donanımı bağlı değil. Lütfen önce bağlanın.\"}";
+                    preOk = false;
+                } else if (spec.useMsCan && (!g_vci.hasMsCan || !g_vci.channelMsCan)) {
+                    jsonResp = "{\"success\":false,\"error\":\"MS-CAN (125 kbps, Pin 3/11) kanalı bu adaptörde aktif değil.\"}";
+                    preOk = false;
+                } else if (spec.needsPin && pinBytes.size() != 6) {
+                    jsonResp = "{\"success\":false,\"errorCode\":\"SECURITY_ACCESS_DENIED\",\"error\":\"CEM 0x50 için geçerli 6-byte (12 hex) PIN kodu girilmelidir.\"}";
+                    preOk = false;
+                }
+            }
+            if (preOk) {
+                std::string startErr;
+                if (StartSblReadJob(targetKey, memKind, pinBytes, startErr)) {
+                    std::lock_guard<std::mutex> lk(g_sblJobMutex);
+                    jsonResp = "{\"success\":true,\"started\":true,\"jobId\":" + std::to_string(g_sblJob.jobId) + "}";
+                } else {
+                    jsonResp = "{\"success\":false,\"error\":\"" + EscapeJson(startErr) + "\"}";
+                }
+            }
+        }
     }
     else if (endpoint == "/api/sbl_write") {
         std::string targetKey = GetJsonString(body, "target");
@@ -7043,7 +10148,42 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
             } else if (dryRun) {
                 jsonResp = dryJson;
             } else {
-                jsonResp = "{\"success\":false,\"errorCode\":\"PROPRIETARY_SBL_MODULE\",\"error\":\"Tab 6 live RAM-SBL ECU write engine is excluded from the open-source tree. Download the official prebuilt 6-tab binary from GitHub Releases.\"}";
+                std::vector<uint8_t> pinBytes = ParseHexPinBytes(pinCode);
+                bool preOk = true;
+                {
+                    std::lock_guard<std::mutex> vlock(g_vciMutex);
+                    if (!g_vci.isConnected || g_vci.isSimulator || !g_vci.channelHsCan) {
+                        jsonResp = "{\"success\":false,\"error\":\"Araç veya J2534 donanımı bağlı değil.\"}";
+                        preOk = false;
+                    } else if (spec.useMsCan && (!g_vci.hasMsCan || !g_vci.channelMsCan)) {
+                        jsonResp = "{\"success\":false,\"error\":\"MS-CAN (125 kbps, Pin 3/11) kanalı bu adaptörde aktif değil.\"}";
+                        preOk = false;
+                    } else if (spec.needsPin && pinBytes.size() != 6) {
+                        jsonResp = "{\"success\":false,\"errorCode\":\"SECURITY_ACCESS_DENIED\",\"error\":\"CEM 0x50 için geçerli 6-byte (12 hex) PIN kodu girilmelidir.\"}";
+                        preOk = false;
+                    } else {
+                        double volt = ReadHardwareBatteryVoltage_Locked();
+                        if (volt > 0.0 && volt < 12.2) {
+                            std::ostringstream vs;
+                            vs << "{\"success\":false,\"errorCode\":\"VOLTAGE_SAFETY_LOCK\",\"error\":\"Ölçülen akü voltajı "
+                               << std::fixed << std::setprecision(1) << volt << "V (< 12.2V). Flash/EEPROM yazma durduruldu.\"}";
+                            jsonResp = vs.str();
+                            preOk = false;
+                        } else if (volt <= 0.0 && !allowUnmeasuredVoltage) {
+                            jsonResp = "{\"success\":false,\"errorCode\":\"VOLTAGE_UNMEASURED\",\"error\":\"Adaptör Pin-16 akü voltajı ölçemedi (0.0V / Teensy VBATT yok). Harici akü şarj cihazı (>=12.5V) bağlıysa onayla devam edin.\"}";
+                            preOk = false;
+                        }
+                    }
+                }
+                if (preOk) {
+                    std::string startErr;
+                    if (StartSblWriteJob(targetKey, memKind, pinBytes, uploadedData, fileName, allowUnmeasuredVoltage, autoFixChecksums, fastRefRelPath, startErr)) {
+                        std::lock_guard<std::mutex> lk(g_sblJobMutex);
+                        jsonResp = "{\"success\":true,\"started\":true,\"jobId\":" + std::to_string(g_sblJob.jobId) + "}";
+                    } else {
+                        jsonResp = "{\"success\":false,\"error\":\"" + EscapeJson(startErr) + "\"}";
+                    }
+                }
             }
         }
     }
@@ -7629,8 +10769,8 @@ int main(int argc, char* argv[]) {
     }
     SetConsoleCtrlHandler(ConsoleExitHandler, TRUE);
     std::cout << "=================================================================\n";
-    std::cout << "  Volvo PassThru CEM v2.29.00 · Open Source Core (Tabs 1-5)   \n";
-    std::cout << "  Dual-Bus HS/MS-CAN (Pin 3/11) + K-Line + D2-on-CAN + ISO-TP    \n";
+    std::cout << "  Volvo PassThru CEM v2.30.00 · Full 6-Tab Open Source (GPL-3.0) \n";
+    std::cout << "  Dual-Bus HS/MS-CAN (Pin 3/11) + K-Line + D2-on-CAN + RAM-SBL   \n";
     std::cout << "  License: GNU GPL-3.0 · https://github.com/AyemKaan/volvo-passthru-cem\n";
     std::cout << "=================================================================\n\n";
 

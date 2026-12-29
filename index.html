@@ -704,7 +704,8 @@ tr:hover td{background:#e0f2fe}
               </select>
               <button id="sblCompareDiffBtn" disabled style="height:22px;font-size:10.5px;padding:0 8px" data-i="sblCompareDiffBtn">Compare with Backup (Diff)</button>
             </div>
-            <div id="sblDiffSummary" hidden style="font-size:11px;padding:5px 7px;border-radius:3px;background:#ffffff;border:1px solid #94a3b8;max-height:110px;overflow:auto"></div>
+            <div id="sblDiffSummary" hidden style="font-size:11px;padding:5px 7px;border-radius:3px;background:#ffffff;border:1px solid #94a3b8;max-height:110px;overflow:auto"></div>
+
           </div>
 
           <div class="pane-head" style="background:#334155">
@@ -753,7 +754,7 @@ tr:hover td{background:#e0f2fe}
 
   <footer class="statusbar">
     <div id="activity">Ready</div>
-    <div style="font-size:11px;color:#94a3b8">Volvo PassThru CEM v2.29.00 · Native C++ J2534 Engine · <a href="https://github.com/AyemKaan/volvo-passthru-cem/blob/main/LICENSE" target="_blank" rel="noopener" style="color:#4ade80;text-decoration:none">GPL-3.0 License</a> · by <a href="https://kaanyildirim.com/" target="_blank" rel="noopener" style="color:#38bdf8;text-decoration:none">Kaan Yıldırım</a> · <a href="https://kaanyildirim.com/" target="_blank" rel="noopener" style="color:#cbd5e1;text-decoration:none">kaanyildirim.com</a> · <a href="https://github.com/AyemKaan/volvo-passthru-cem" target="_blank" rel="noopener" style="color:#cbd5e1;text-decoration:none">GitHub</a></div>
+    <div style="font-size:11px;color:#94a3b8">Volvo PassThru CEM v2.30.00 · Native C++ J2534 Engine · <a href="https://github.com/AyemKaan/volvo-passthru-cem/blob/main/LICENSE" target="_blank" rel="noopener" style="color:#4ade80;text-decoration:none">GPL-3.0 License</a> · by <a href="https://kaanyildirim.com/" target="_blank" rel="noopener" style="color:#38bdf8;text-decoration:none">Kaan Yıldırım</a> · <a href="https://kaanyildirim.com/" target="_blank" rel="noopener" style="color:#cbd5e1;text-decoration:none">kaanyildirim.com</a> · <a href="https://github.com/AyemKaan/volvo-passthru-cem" target="_blank" rel="noopener" style="color:#cbd5e1;text-decoration:none">GitHub</a></div>
     <div id="firmware" class="mono">--</div>
   </footer>
 </div>
@@ -1313,18 +1314,33 @@ const hiddenFeatures = [
     "options": [
       {
         "val": 0,
-        "textEn": "Position 0 = All Lights OFF (Swedish DRL Disabled)",
-        "textTr": "Konum 0 = Farlar Tamamen Kapalı (Gündüz Sönük)"
+        "textEn": "0x01 ZERO/DIP — Dipped Beam Except Parking Position (Nordic DRL)",
+        "textTr": "0x01 ZERO/DIP — Park Hariç Kısa Far Hep Açık (İskandinav DRL)"
       },
       {
         "val": 1,
-        "textEn": "Standard Nordic DRL (Low Beams Always ON in 0)",
-        "textTr": "Standart İskandinav DRL (0 Konumunda Kısa Far Açık)"
+        "textEn": "0x02 STDLIGHT — Standard Lighting (Position 0 OFF)",
+        "textTr": "0x02 STDLIGHT — Standart Aydınlatma (Konum 0 Kapalı)"
       },
       {
         "val": 2,
-        "textEn": "Dedicated LED DRL / Fog Lamp DRL Active",
-        "textTr": "Özel LED DRL / Sis Farı DRL Modu"
+        "textEn": "0x03 ALL/DIP — Dipped Beam in Every Position",
+        "textTr": "0x03 ALL/DIP — Tüm Konumlarda Kısa Far Açık"
+      },
+      {
+        "val": 3,
+        "textEn": "0x04 DRL 0P — Dedicated DRL in Positions 0 and P",
+        "textTr": "0x04 DRL 0P — Konum 0 ve Park'ta Özel Gündüz Farı (DRL)"
+      },
+      {
+        "val": 4,
+        "textEn": "0x05 DRL A — Dedicated DRL in AUTO Position",
+        "textTr": "0x05 DRL A — AUTO Konumunda Özel Gündüz Farı (DRL)"
+      },
+      {
+        "val": 5,
+        "textEn": "0x06 DRL DA — Dedicated DRL or Dipped Beam in Every Position",
+        "textTr": "0x06 DRL DA — Tüm Konumlarda Özel DRL / Gece Kısa Far"
       }
     ]
   },
@@ -3147,7 +3163,12 @@ function calcP1CarConfigChecksumJs(bytes142) {
 }
 
 function p1RawToUiValueJs(feature, raw) {
-  if (feature === 'CRUISE_CONTROL' || feature === 'ALARM_SIREN' || feature === 'DRL_MODE' ||
+  if (feature === 'DRL_MODE') {
+    if (raw <= 1) return 0;
+    if (raw >= 6) return 5;
+    return raw - 1;
+  }
+  if (feature === 'CRUISE_CONTROL' || feature === 'ALARM_SIREN' ||
       feature === 'PARK_ASSIST' || feature === 'TPMS_MODE' || feature === 'TRAILER_MODULE') {
     if (raw <= 1) return 0;
     if (raw === 2) return 1;
@@ -3176,7 +3197,12 @@ function p1RawToUiValueJs(feature, raw) {
 function uiValueToP1RawJs(feature, uiVal, curRaw) {
   const n = parseInt(uiVal, 10) || 0;
   if (n === p1RawToUiValueJs(feature, curRaw)) return curRaw;
-  if (feature === 'CRUISE_CONTROL' || feature === 'ALARM_SIREN' || feature === 'DRL_MODE' ||
+  if (feature === 'DRL_MODE') {
+    if (n <= 0) return 1;
+    if (n >= 5) return 6;
+    return n + 1;
+  }
+  if (feature === 'CRUISE_CONTROL' || feature === 'ALARM_SIREN' ||
       feature === 'PARK_ASSIST' || feature === 'TPMS_MODE' || feature === 'TRAILER_MODULE') {
     if (n <= 0) return 1;
     if (n === 1) return 2;
