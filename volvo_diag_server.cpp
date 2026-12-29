@@ -1,5 +1,9 @@
 // ============================================================================
 // Volvo PassThru CEM v2.30.00 · Full 6-Tab Open Source J2534 Suite (GPL-3.0)
+// Author  : Kaan Yıldırım (Ayem Kaan Yildirim)
+// Website : https://kaanyildirim.com/
+// GitHub  : https://github.com/AyemKaan
+// Repo    : https://github.com/AyemKaan/volvo-passthru-cem
 // Single-File Native C++ Backend Server (WinSock2 + MSVC x86)
 // Compliant with Volvo D2-on-CAN, UDS (ISO 14229/15765-2) & SAE J1979
 // Dual-Bus J2534 Engine: HS-CAN 500 kbps + MS-CAN 125 kbps (Pin 3/11) + K-Line
@@ -1493,7 +1497,7 @@ std::string LoadHtmlFile() {
         ss << fRel.rdbuf();
         return ss.str();
     }
-    return "<html><body><h2>Volvo PassThru CEM</h2><p>Place index.html next to volvo_diag_server.exe.</p></body></html>";
+    return "<html><body><h2>Volvo PassThru CEM v2.30.00</h2><p>Place <code>index.html</code> next to <code>volvo_diag_server.exe</code>.</p><p>by <a href=\"https://kaanyildirim.com/\">Kaan Yıldırım</a> · <a href=\"https://github.com/AyemKaan/volvo-passthru-cem\">https://github.com/AyemKaan/volvo-passthru-cem</a> (GNU GPL-3.0)</p></body></html>";
 }
 
 // HTTP Response Helper
@@ -3130,6 +3134,7 @@ static bool ExecuteP1Sector0CarConfigWrite_Locked(const std::vector<uint8_t>& pi
 
 // ============================================================================
 // Generalized RAM-SBL Memory Engine (DIM 0x51, CEM 0x50 HS-CAN, CEML 0x40 MS-CAN)
+// Author: Ayem Kaan Yildirim · https://kaanyildirim.com/ · https://github.com/AyemKaan/volvo-passthru-cem
 // ============================================================================
 
 struct SblMemRegion {
@@ -10792,8 +10797,10 @@ int main(int argc, char* argv[]) {
     SetConsoleCtrlHandler(ConsoleExitHandler, TRUE);
     std::cout << "=================================================================\n";
     std::cout << "  Volvo PassThru CEM v2.30.00 · Full 6-Tab Open Source (GPL-3.0) \n";
+    std::cout << "  by Kaan Yıldırım · https://kaanyildirim.com/\n";
+    std::cout << "  GitHub: https://github.com/AyemKaan/volvo-passthru-cem\n";
     std::cout << "  Dual-Bus HS/MS-CAN (Pin 3/11) + K-Line + D2-on-CAN + RAM-SBL   \n";
-    std::cout << "  License: GNU GPL-3.0 · https://github.com/AyemKaan/volvo-passthru-cem\n";
+    std::cout << "  License: GNU GPL-3.0\n";
     std::cout << "=================================================================\n\n";
 
     WSADATA wsa;

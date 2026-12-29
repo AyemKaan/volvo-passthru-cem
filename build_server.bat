@@ -1,4 +1,9 @@
 @echo off
+@rem ============================================================================
+@rem Volvo PassThru CEM - Build Script - by Ayem Kaan Yildirim
+@rem Website : https://kaanyildirim.com/
+@rem GitHub  : https://github.com/AyemKaan/volvo-passthru-cem
+@rem ============================================================================
 setlocal
 cd /d "%~dp0"
 

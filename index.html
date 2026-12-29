@@ -1,9 +1,22 @@
 <!doctype html>
+<!--
+  ============================================================================
+  Volvo PassThru CEM v2.30.00 · J2534 Diagnostic Suite (GPL-3.0 Open Source)
+  Author  : Kaan Yıldırım (Ayem Kaan Yildirim)
+  Website : https://kaanyildirim.com/
+  GitHub  : https://github.com/AyemKaan
+  Repo    : https://github.com/AyemKaan/volvo-passthru-cem
+  License : GNU General Public License v3.0
+  ============================================================================
+-->
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Volvo PassThru CEM · J2534 Diagnostic Suite (GPL-3.0)</title>
+<meta name="author" content="Kaan Yıldırım — https://kaanyildirim.com/ — https://github.com/AyemKaan/volvo-passthru-cem">
+<meta name="copyright" content="Copyright (C) 2026 Kaan Yıldırım — GNU GPL-3.0">
+<link rel="author" href="https://kaanyildirim.com/">
+<title>Volvo PassThru CEM · by Kaan Yıldırım · J2534 Diagnostic Suite (GPL-3.0)</title>
 <style>
 *{box-sizing:border-box}
 html,body{margin:0;padding:0;width:100%;max-width:100vw;height:100%;overflow-x:hidden;background:#cbd5e1;color:#0f172a;font:12px/1.35 "Segoe UI",Tahoma,Arial,sans-serif;user-select:none}
@@ -760,7 +773,13 @@ tr:hover td{background:#e0f2fe}
 </div>
 
 <script>
-
+// ============================================================================
+// Volvo PassThru CEM v2.30.00 · Full 6-Tab Open Source Frontend (GPL-3.0)
+// Author  : Kaan Yıldırım (Ayem Kaan Yildirim)
+// Website : https://kaanyildirim.com/
+// GitHub  : https://github.com/AyemKaan
+// Repo    : https://github.com/AyemKaan/volvo-passthru-cem
+// ============================================================================
 'use strict';
 
 const dictionary = {
@@ -3379,6 +3398,10 @@ window.renderP1RawTable = function() {
 };
 
 // Render Hidden Features with Strict Vehicle Model Compatibility
+// ============================================================================
+// TAB 5: P1 CEM CarConfig Decoder & Editor — by Kaan Yıldırım (https://kaanyildirim.com/)
+// GitHub: https://github.com/AyemKaan/volvo-passthru-cem
+// ============================================================================
 function renderHiddenFeatures() {
   const tbody = $('codingRows');
   if (!tbody) return;
@@ -5192,11 +5215,12 @@ $('exportReportBtn').addEventListener('click', () => {
   const dateStr = new Date().toLocaleString();
   const vci = $('deviceSelect').value || state.activeDevice || 'J2534 PassThru';
   const profile = $('profileSelect').value;
-  let reportHtml = `<!doctype html><html><head><meta charset="utf-8"><title>Volvo Diagnostic Health Report</title>
-  <style>body{font-family:sans-serif;padding:24px;color:#0f172a}table{width:100%;border-collapse:collapse;margin:16px 0}th,td{border:1px solid #cbd5e1;padding:8px;text-align:left}th{background:#f1f5f9}</style>
+  let reportHtml = `<!doctype html><html><head><meta charset="utf-8"><meta name="author" content="Kaan Yıldırım — https://kaanyildirim.com/"><title>Volvo PassThru CEM · Health Report (by Kaan Yıldırım)</title>
+  <style>body{font-family:sans-serif;padding:24px;color:#0f172a}table{width:100%;border-collapse:collapse;margin:16px 0}th,td{border:1px solid #cbd5e1;padding:8px;text-align:left}th{background:#f1f5f9}.rep-foot{margin-top:24px;padding-top:10px;border-top:1px solid #cbd5e1;font-size:12px;color:#475569}</style>
   </head><body>
-  <h2>Volvo OBD Professional · Vehicle Health Report</h2>
+  <h2>Volvo PassThru CEM · Vehicle Health Report</h2>
   <p><strong>Generated:</strong> ${dateStr} · <strong>Interface:</strong> ${vci} · <strong>Platform:</strong> ${profile}</p>
+  <p><strong>Software:</strong> Volvo PassThru CEM v2.30.00 (GPL-3.0) by <a href="https://kaanyildirim.com/" target="_blank" rel="noopener">Kaan Yıldırım</a> · <a href="https://github.com/AyemKaan/volvo-passthru-cem" target="_blank" rel="noopener">GitHub</a></p>
   <h3>1. Control Units Status</h3>
   <table><tr><th>Module</th><th>Bus</th><th>Address</th><th>Status</th><th>DTCs</th></tr>`;
   volvoModulesCatalog.forEach(m => {
@@ -5204,7 +5228,7 @@ $('exportReportBtn').addEventListener('click', () => {
   });
   reportHtml += `</table><h3>2. Diagnostic Trouble Codes (DTC)</h3>`;
   reportHtml += $('dtcs').innerHTML ? `<table>${$('dtcs').innerHTML}</table>` : `<p>No trouble codes present.</p>`;
-  reportHtml += `</body></html>`;
+  reportHtml += `<div class="rep-foot">Volvo PassThru CEM v2.30.00 (GPL-3.0) · by <a href="https://kaanyildirim.com/" target="_blank" rel="noopener">Kaan Yıldırım</a> · <a href="https://kaanyildirim.com/" target="_blank" rel="noopener">kaanyildirim.com</a> · <a href="https://github.com/AyemKaan/volvo-passthru-cem" target="_blank" rel="noopener">https://github.com/AyemKaan/volvo-passthru-cem</a></div></body></html>`;
 
   const blob = new Blob([reportHtml], { type: 'text/html' });
   const url = URL.createObjectURL(blob);
@@ -5289,6 +5313,10 @@ function appendClientSblLog(msg) {
   box.scrollTop = box.scrollHeight;
 }
 
+// ============================================================================
+// TAB 6: Multi-ECU RAM-SBL Flasher (CEM / CEML / DIM / ECM EDC16C34)
+// Author: Kaan Yıldırım · https://kaanyildirim.com/ · https://github.com/AyemKaan/volvo-passthru-cem
+// ============================================================================
 function updateSblTargetUi() {
   const target = $('sblTargetSelect') ? $('sblTargetSelect').value : 'dim';
   const pinIn = $('sblPinInput');
@@ -6301,7 +6329,7 @@ refreshDevices();
 refreshCemCrackerPorts();
 updateSblTargetUi();
 window.refreshSblBackups();
-
+console.info('%cVolvo PassThru CEM v2.30.00%c by Kaan Yıldırım · https://kaanyildirim.com/ · https://github.com/AyemKaan/volvo-passthru-cem', 'background:#0284c7;color:#fff;padding:2px 6px;border-radius:3px;font-weight:700', 'color:#0f172a;font-weight:600');
 </script>
 </body>
 </html>

@@ -23,6 +23,7 @@ BEGIN
             VALUE "OriginalFilename", "volvo_diag_server.exe\0"
             VALUE "ProductName", "Volvo PassThru CEM\0"
             VALUE "ProductVersion", "2.30.00\0"
+            VALUE "Comments", "by Ayem Kaan Yildirim - https://kaanyildirim.com/ - https://github.com/AyemKaan/volvo-passthru-cem\0"
         END
     END
     BLOCK "VarFileInfo"
