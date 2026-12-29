@@ -196,6 +196,7 @@ Starting with **`v2.30.00`**, this repository is licensed under **GNU GPL v3.0**
 | **Unencrypted 6-Tab Web UI** (`index.html`, no obfuscation) | ✅ Open Source (GPL-3.0) | ✅ |
 | **Tab 6 Offline Image Workbench** (Hex/ASCII viewer, backup diff, image import, P1/EDC16 checksum validator) | ✅ Open Source (GPL-3.0) | ✅ |
 | **Tab 6 Live RAM-SBL ECU Read/Write Engine & 4 Embedded SBL Payloads** (`volvo_sbl_embedded.generated.h`: `CEM 0x50`, `CEML 0x40`, `DIM 0x51`, `ECM 0x11` `EDC16C34`) | ✅ Open Source (GPL-3.0) | ✅ |
+| **Tab 7 Universal P1 Dynamic Feature Patcher** (Individual & modular permanent mods for `CEM` / `CEML` / `DIM` / `ECM`) | 🚧 Coming Soon | 🚧 Coming Soon |
 | **Personal Vehicle Backups, Firmware Dumps, VINs & PINs** | ❌ Never included | ❌ Never included |
 
 ### Build From Source (Complete 6-Tab Suite)
@@ -228,3 +229,18 @@ Run `volvo_diag_server.exe` with `index.html` in the same folder.
 - **Community Research Acknowledgment:** Full 6-mode OEM `JC` (`Byte 35`) automatic headlight enumeration cross-verified with **[VCC — Volvo Car Companion](https://github.com/Geci79/VCC)** by Gianmarco (`Geci79`).
 - **License:** Licensed under the **GNU General Public License v3.0 (GPL-3.0)**. See [LICENSE](LICENSE).
 - **Third-Party Reference Data:** OEM service reference texts and diagnostic identifiers remain the property of their respective owners.
+
+---
+
+## 9. 🚧 Coming Soon — Tab 7: Universal Volvo P1 Dynamic Permanent Feature Patcher
+
+> [!NOTE]
+> **Coming Soon (Preview Only — Not Yet Released in `v2.30.00`):**
+> **Tab 7** introduces a signature-verified, modular dynamic firmware patcher for Volvo P1 (`C30 / S40 / V50 / C70`) controllers (`CEM 0x50`, `CEML 0x40`, `DIM 0x51`, and `ECM 0x11 EDC16C34`). Every permanent feature can be applied **individually (`Only This`) in separate uploads or combined freely** on top of each vehicle's own read backup—while keeping `VIN`, Immobilizer, `CarConfig`, `2 KB PBL`, `$73FE` `SCL` zones, and `BOOT+CBOOT` 100% untouched.
+
+<div align="center">
+
+### Tab 7 Preview (Coming Soon): Individual & Modular P1 Permanent Mods (`CEM` / `CEML` / `DIM` / `ECM`)
+![Tab 7 Coming Soon: Universal Volvo P1 Dynamic Feature Patcher](docs/screenshots/06_tab7_p1_mods_coming_soon.png)
+
+</div>
