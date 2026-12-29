@@ -232,15 +232,29 @@ Run `volvo_diag_server.exe` with `index.html` in the same folder.
 
 ---
 
-## 9. 🚧 Coming Soon — Tab 7: Universal Volvo P1 Dynamic Permanent Feature Patcher
+## 9. 🚧 Coming Soon — Tab 7: Universal Volvo P1 Dynamic Permanent Feature Patcher (`21` Modular Features)
 
 > [!NOTE]
-> **Coming Soon (Preview Only — Not Yet Released in `v2.30.00`):**
-> **Tab 7** introduces a signature-verified, modular dynamic firmware patcher for Volvo P1 (`C30 / S40 / V50 / C70`) controllers (`CEM 0x50`, `CEML 0x40`, `DIM 0x51`, and `ECM 0x11 EDC16C34`). Every permanent feature can be applied **individually (`Only This`) in separate uploads or combined freely** on top of each vehicle's own read backup—while keeping `VIN`, Immobilizer, `CarConfig`, `2 KB PBL`, `$73FE` `SCL` zones, and `BOOT+CBOOT` 100% untouched.
+> **Coming Soon (Preview Only — Software Not Yet Published in `v2.30.00`):**
+> **Tab 7** introduces a signature-verified, algorithmic dynamic patcher for Volvo P1 (`C30 / S40 / V50 / C70`) controllers (`CEM 0x50`, `CEML 0x40`, `DIM 0x51`, and `ECM 0x11 EDC16C34`). Every permanent feature can be applied **individually (`Only This`) in separate uploads or combined freely** on top of each vehicle's own read backup—with **zero bundled dumps** and full protection for `VIN`, Immobilizer, `CarConfig`, `2 KB PBL`, `$73FE` `SCL` zones, and `BOOT+CBOOT`.
+
+### Planned Feature Catalog (`21` Individual & Combinable Mods)
+
+| ECU | Count | Planned Individual Features (Separate Upload or Combined) |
+| :--- | :---: | :--- |
+| **`CEM 0x50`** (`HS-CAN 500k`) | **6** | **1.** Full LED Compatibility (Pure DC + No Bulb Warning + No Hyperflash) · **2.** Remote Unlock Approach + `$5362` Mirror Bridge (`20–40 s`) · **3.** US Park Lights (`3×` Rear Fog toggle, factory-solid parks/plate) · **4.** Reverse Flash-to-Pass `v11` (`3×` Front Fog toggle: `2×` Reverse + Front/Rear Fog + Fast `3× Stop` trigger `$1358 b7` + `$1CAA b3` latched high-beam guard) · **5.** Low-Beam Footwell Bridge (`SendSignal $55EB`) · **6.** Reverse Lamp CAN Bridge (`CEM → DIM R`) |
+| **`CEML 0x40`** (`MS-CAN 125k` · Outside `$73FE`) | **4** | **7.** Low-Beam Footwell LED (Dome Light Off) · **8.** Reverse Flash-to-Pass Fast `3× Stop` Bridge (`$11DF b7`, `< 2 ms`, zero `RPM` conflict) · **9.** F1 4-Flash Brake Strobe (`80/80 ms`, all 3 stop lamps) · **10.** Welcome Mirror Puddle LEDs (ignition-off key-fob unlock via `SendSignal $D8F7`) |
+| **`DIM 0x51`** (`MS-CAN 125k` · Block-0 `v6`) | **2** | **11.** Trip Computer `TEMP` + Live Speed on `MPH` tab (preserving trip odometer & average speed) · **12.** Manual Gear Indicator `v6` (`1–5 / R / N / -`) |
+| **`ECM 0x11`** (`Bosch EDC16C34-2.30` · `SW 1037503149P403850_`) | **9** | **13.** EGR / DPF / ADM (Eolys) & Start-Stop (`P0616`/`P2530`) Off + `105` Restored Critical Safety DTCs · **14.** `Vmax 260 km/h` + `Rail 1690 bar` · **15.** Launch Control `2500 / 2440 RPM` · **16.** Synchro Popcorn `4500 / 4420 RPM` · **17.** Synchro Hardcut `4500 / 4485 RPM` · **18.** Standalone `Mod 1` EcoPlus Comfort `v3` (`~125 HP / 285 Nm`) · **19.** Standalone `Mod 2` Stage 1+ Clean `v3` (`~140 HP / 312 Nm`) · **20.** Standalone `Mod 3` Stage 1+ Smoke `v3` (`~148 HP / 328 Nm`, `1st–6th` gear torque limit removed `340 Nm`) · **21.** **`⭐ v3` 3-Mode Switchable Full Multimap** (`Brake + Cruise +/-` atomic `r15` switch: Mod 1 EcoPlus boot default / Mod 2 Popcorn / Mod 3 Smoke Hardcut No-Gear-Limit + Launch 2500 + EGR/DPF/ADM/SS Off + Vmax 260 + 105 DTCs, `12/12` `0xCAFEAFFE` auto-checksum) |
 
 <div align="center">
 
-### Tab 7 Preview (Coming Soon): Individual & Modular P1 Permanent Mods (`CEM` / `CEML` / `DIM` / `ECM`)
+### Tab 7 Preview (Coming Soon): All `21` Modular P1 Mods (`CEM` / `CEML` / `DIM` / `ECM`)
 ![Tab 7 Coming Soon: Universal Volvo P1 Dynamic Feature Patcher](docs/screenshots/06_tab7_p1_mods_coming_soon.png)
+
+---
+
+### Tab 7 Preview (Coming Soon): `ECM 0x11` Bosch `EDC16C34` Calibration & `v3` 3-Mode Multimap
+![Tab 7 Coming Soon: ECM EDC16C34 Multimap v3](docs/screenshots/06b_tab7_ecm_multimap_coming_soon.png)
 
 </div>
