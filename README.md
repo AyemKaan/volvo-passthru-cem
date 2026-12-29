@@ -110,7 +110,7 @@ flowchart TD
     S7 --> S8["8. ECU Reset & Mandatory Key-Off / Key-Remove (5s) Re-Sync Cycle"]
 ```
 
-- **Live-Verified Multi-ECU Backups & Differential Flash Writes (`CEM`, `CEML`, `DIM`, `ECM`):** Full readback backups and guarded `Diff-Only` sector writes are open-sourced and live-verified on a physical `2010 Volvo V50 1.6D (P1)` across all 4 ECUs (`CEM 0x50`, `CEML 0x40`, `DIM 0x51`, and Bosch `EDC16C34` `ECM 0x11 / 0x7A`).
+- **Live-Verified Multi-ECU Backups & Differential Flash Writes (`CEM`, `CEML`, `DIM`, `ECM`):** Full readback backups and guarded `Diff-Only` sector writes are open-sourced and live-verified on a physical `2010 Volvo V50 1.6D (P1)` across all 4 ECUs (`CEM 0x50`, `CEML 0x40`, `DIM 0x51`, and Bosch `EDC16C34` `ECM 0x11 / 0x7A` — used live over OBD to flash **[AyemKaan/Volvo-V50-1.6D-DV6TED4-EDC16C34](https://github.com/AyemKaan/Volvo-V50-1.6D-DV6TED4-EDC16C34)** `v3` 3-Mode Switchable Multimap).
 - **External Image Import, Backup Diff & Hex/ASCII Viewer:** Imports `.bin`, `.eep`, `.fls`, `.dat`, `.ori`, `.mod`, Intel `.hex`, and Motorola `.s19`/`.srec` files, compares any image against local backups byte-by-byte / sector-by-sector, normalizes `4,096 B` UPA-USB DIM dumps safely to `2,048 B`, and enforces `FSEC=0xFE`, bootloader/vector tail, `SCL`, and `BOOT+CBOOT` locks automatically.
 - **Zero Bundled Vehicle Data:** This repository ships **no** personal VINs, CEM PINs, vehicle firmware dumps, or backup files—only clean source code, embedded RAM-SBL Intel HEX loaders, and synthetic self-tests.
 
@@ -134,7 +134,7 @@ flowchart TD
 | **`CEM 0x50`** | `MC9S12XDT256` (`256 KB` Flash + `4 KB` EEPROM) · `HS-CAN 500k` | `0x1400` · `FCLKDIV=0x2B` · PIN (`0xBE -> 0xB9 0x00`) | ✅ Full Flash & EEPROM backups · Atomic Sector-0 (`$C100..$C18D`) `CarConfig` writer · `Diff-Only` `1 KB` Flash sector writes (`$F7FE` 16-bit ROM checksum + `$C101` 8-bit `CarConfig` checksum + `2 KB` PBL tail protection + mandatory pre-write snapshot + `100%` readback verify) |
 | **`CEML 0x40`** | `MC9S12XDT256` (`256 KB` Flash + `4 KB` EEPROM) · `MS-CAN 125k` | `0x1400` · `FCLKDIV=0x13` | ✅ Full Flash & EEPROM backups · `Diff-Only` `1 KB` Flash sector writes (`$73FE = 0x5ACF` Steering Column Lock `SCL` integrity zones & `2 KB` PBL tail strictly protected + `100%` readback verify) |
 | **`DIM 0x51`** | `MC9S12HZ256` (`256 KB` Flash + `2 KB` EEPROM) · `MS-CAN 125k` | `0x3000` · `FCLKDIV=0x27` | ✅ Full Flash & `2 KB` EEPROM backups (`95.21%` identical vs. bench UPA-USB dump) · `Diff-Only` Block-0 `1 KB` Flash sector writes with `100%` readback verify |
-| **`ECM 0x11 / 0x7A`** (`Bosch EDC16C34`) | `MPC562` + `ST M58BW016DB` (`2.0 MB` Flash / `256 KB` Cal) · `HS-CAN 500k` | `0x007FC000` (custom `MPC562` SBL) | ✅ Full `2.0 MB` linear Flash backup · `Diff-Only` Flash & `256 KB` Calibration OBD writes (`BOOT+CBOOT 0x000000..0x03FFFF` locked/protected, live `CFI` sector geometry check, 32-bit BE `0xFADECAFE -> 0xCAFEAFFE` block checksum verification + `100%` readback verify) |
+| **`ECM 0x11 / 0x7A`** (`Bosch EDC16C34`) | `MPC562` + `ST M58BW016DB` (`2.0 MB` Flash / `256 KB` Cal) · `HS-CAN 500k` | `0x007FC000` (custom `MPC562` SBL) | ✅ Full `2.0 MB` linear Flash backup · `Diff-Only` Flash & `256 KB` Calibration OBD writes (**live-flashed & road-verified:** **[Volvo-V50-1.6D-DV6TED4-EDC16C34](https://github.com/AyemKaan/Volvo-V50-1.6D-DV6TED4-EDC16C34)** `SW 1037503149P403850_` `v3` 3-Mode Multimap — EcoPlus / Stage 1+ Clean Popcorn / Stage 1+ Smoke Hardcut 4500 w/ Mod 3 no 1st/2nd gear limit, Launch 2500, EGR/DPF/ADM/SS Off, Vmax 260 km/h · `BOOT+CBOOT 0x000000..0x03FFFF` locked/protected, live `CFI` sector geometry check, 32-bit BE `0xFADECAFE -> 0xCAFEAFFE` block checksum verification + `100%` readback verify) |
 
 ### Scope & BETA Boundaries
 - **Verified Live Hardware Interfaces:** **[Teensy 4.0 Dual-CAN J2534](https://github.com/AyemKaan/teensy4-dual-can-j2534)** *(author's custom hardware — 100% live-verified across simultaneous HS-CAN 500k + MS-CAN 125k Pins 3/11, all 16 modules, and `CEM`/`CEML`/`DIM`/`ECM` read/write operations)* and **DrewTech MongoosePro JLR** (HS-CAN 500k). Registry enumeration also supports MongoosePro Volvo, Volvo DiCE, Scanmatik 2 Pro, Tactrix OpenPort 2.0, CarDAQ-Plus, and VCX SE drivers.
@@ -206,9 +206,13 @@ Run `volvo_diag_server.exe` with `index.html` in the same folder.
 
 ---
 
-## 8. Engineering Credits, Community & License
+## 8. Engineering Credits, Related Projects & License
 
 - **Systems Architecture & Engineering:** [Ayem Kaan Yildirim](https://kaanyildirim.com/) (*Automotive Systems & Energy Storage Engineer*)
+- **Related Open-Source Ecosystem:**
+  - **[teensy4-dual-can-j2534](https://github.com/AyemKaan/teensy4-dual-can-j2534)** — Custom open-hardware Dual-CAN SAE J2534 PassThru interface (`HS-CAN 500k` + `MS-CAN 125k` Pins 3/11).
+  - **[volvo-passthru-mobile](https://github.com/AyemKaan/volvo-passthru-mobile)** — Android USB OTG companion app for Teensy 4.0 Dual-CAN Volvo diagnostics & fast tuning logs.
+  - **[Volvo-V50-1.6D-DV6TED4-EDC16C34](https://github.com/AyemKaan/Volvo-V50-1.6D-DV6TED4-EDC16C34)** — `2010 Volvo V50 1.6D (DV6TED4)` Bosch `EDC16C34-2.30` (`SW 1037503149P403850_`) `v3` 3-Mode Switchable Multimap (live-flashed over OBD using this suite's `MPC562` RAM-SBL engine).
 - **Community Research Acknowledgment:** Full 6-mode OEM `JC` (`Byte 35`) automatic headlight enumeration cross-verified with **[VCC — Volvo Car Companion](https://github.com/Geci79/VCC)** by Gianmarco (`Geci79`).
 - **License:** Licensed under the **GNU General Public License v3.0 (GPL-3.0)**. See [LICENSE](LICENSE).
 - **Third-Party Reference Data:** OEM service reference texts and diagnostic identifiers remain the property of their respective owners.
