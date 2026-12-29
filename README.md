@@ -144,7 +144,7 @@ flowchart TD
 
 ## 5. User Interface Walkthrough (`6` Tabs · `1920×1080`)
 
-*All captures below show the English 6-tab desktop UI populated with simulated `2010 Volvo V50 1.6D` (`P1`) dual-bus telemetry, DTC scan, and `CarConfig` data over `Teensy 4.0 Dual-CAN J2534` (synthetic sample VIN; Tab 4 is the raw terminal & ECU ID view, and Tab 6 is the ECU Memory Backup & Hex/Diff Workbench).*
+*All captures below show the English **6-tab** desktop UI (`v2.30.00`) populated with simulated `2010 Volvo V50 1.6D` (`P1`) dual-bus telemetry, DTC scan, `CarConfig`, and `RAM-SBL` data over `Teensy 4.0 Dual-CAN J2534` (synthetic sample VIN; zero personal backups or PINs).*
 
 <div align="center">
 
@@ -166,9 +166,21 @@ flowchart TD
 
 ---
 
+### Tab 4: Multi-ECU Hardware/Software Identity & Raw Dual-CAN Terminal
+*Reads part/HW/SW identities across 15 responding HS-CAN & MS-CAN modules and provides a raw D2/UDS hex terminal with live bus trace.*
+![Tab 4: ECU ID & Raw Terminal](docs/screenshots/03b_ecu_ident_terminal.png)
+
+---
+
 ### Tab 5: Factory CEM Configuration (`CarConfig` & Hidden Features)
-*Displays the 142-byte P1 factory configuration map, 21 bidirectional OEM option toggles, 15 Critical HW locks, and dry-run diff preview.*
+*Displays the 142-byte P1 factory configuration map, 21 bidirectional OEM option toggles (incl. all 6 `JC` modes), 15 Critical HW locks, and dry-run diff preview.*
 ![Tab 5: Factory CEM Configuration](docs/screenshots/04_car_configuration_cem.png)
+
+---
+
+### Tab 6: RAM-SBL Multi-ECU Memory Backup, Diff & Guarded Flash Writer
+*Supports `CEM 0x50`, `CEML 0x40`, `DIM 0x51`, and `ECM 0x11` (`EDC16C34`) full backups, external `.bin`/`.hex`/`.s19` import, checksum verification, Hex/ASCII inspection, sector-diff preview, and 100% readback-verified differential Flash writing.*
+![Tab 6: RAM-SBL ECU Memory Workbench](docs/screenshots/05_ram_sbl_ecu_memory.png)
 
 </div>
 
