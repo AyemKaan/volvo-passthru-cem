@@ -34,7 +34,7 @@ if %ERRORLEVEL% neq 0 (
     echo [ERROR] Resource compilation failed.
     exit /b %ERRORLEVEL%
 )
-cl.exe /O2 /GL /EHsc /W3 /utf-8 /bigobj /DNDEBUG /D_CRT_SECURE_NO_WARNINGS volvo_diag_server.cpp app_icon.res /link /LTCG /OPT:REF /OPT:ICF /DEBUG:NONE /OUT:volvo_diag_server.exe ws2_32.lib advapi32.lib shell32.lib
+cl.exe /O2 /GL /EHsc /W3 /utf-8 /bigobj /DNDEBUG /D_CRT_SECURE_NO_WARNINGS volvo_diag_server.cpp app_icon.res /link /LTCG /OPT:REF /OPT:ICF /DEBUG:NONE /DYNAMICBASE /NXCOMPAT /MANIFEST:EMBED /MANIFESTUAC:"level='asInvoker' uiAccess='false'" /OUT:volvo_diag_server.exe ws2_32.lib advapi32.lib shell32.lib
 if %ERRORLEVEL% equ 0 (
     echo.
     echo ====================================================

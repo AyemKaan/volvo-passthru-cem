@@ -1,0 +1,35 @@
+name: Build Windows x86
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build standalone EXE (x86)
+        shell: cmd
+        run: call build_server.bat
+
+      - name: Verify executable and generate SHA-256 checksums
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "volvo_diag_server.exe")) { throw "volvo_diag_server.exe not produced!" }
+          $h = (Get-FileHash -Path "volvo_diag_server.exe" -Algorithm SHA256).Hash.ToLower()
+          "$h  volvo_diag_server.exe" | Set-Content -Path "SHA256SUMS.txt" -Encoding ASCII
+          Get-Content "SHA256SUMS.txt"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: volvo-passthru-cem-windows-x86
+          path: |
+            volvo_diag_server.exe
+            SHA256SUMS.txt
