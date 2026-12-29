@@ -3,6 +3,8 @@
 @rem Volvo PassThru CEM - Build Script - by Ayem Kaan Yildirim
 @rem Website : https://kaanyildirim.com/
 @rem GitHub  : https://github.com/AyemKaan/volvo-passthru-cem
+@rem Copyright (C) 2026 Ayem Kaan Yildirim - Licensed under GNU GPL-3.0
+@rem SPDX-License-Identifier: GPL-3.0-or-later
 @rem ============================================================================
 setlocal
 cd /d "%~dp0"

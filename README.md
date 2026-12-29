@@ -226,7 +226,7 @@ Run `volvo_diag_server.exe` with `index.html` in the same folder.
   - **[teensy4-dual-can-j2534](https://github.com/AyemKaan/teensy4-dual-can-j2534)** — Custom open-hardware Dual-CAN SAE J2534 PassThru interface (`HS-CAN 500k` + `MS-CAN 125k` Pins 3/11).
   - **[volvo-passthru-mobile](https://github.com/AyemKaan/volvo-passthru-mobile)** — Android USB OTG companion app for Teensy 4.0 Dual-CAN Volvo diagnostics & fast tuning logs.
   - **[Volvo-V50-1.6D-DV6TED4-EDC16C34](https://github.com/AyemKaan/Volvo-V50-1.6D-DV6TED4-EDC16C34)** — `2010 Volvo V50 1.6D (DV6TED4)` Bosch `EDC16C34-2.30` (`SW 1037503149P403850_`) `v3` 3-Mode Switchable Multimap (live-flashed over OBD using this suite's `MPC562` RAM-SBL engine).
-- **License:** Licensed under the **GNU General Public License v3.0 (GPL-3.0)**. See [LICENSE](LICENSE).
+- **License:** Copyright (C) 2026 [Kaan Yıldırım](https://kaanyildirim.com/) — Licensed under the **GNU General Public License v3.0 (GPL-3.0)** (`SPDX-License-Identifier: GPL-3.0-or-later`). See [LICENSE](LICENSE).
 - **Third-Party Reference Data:** OEM service reference texts and diagnostic identifiers remain the property of their respective owners.
 
 ---

@@ -9,6 +9,7 @@
 // Dual-Bus J2534 Engine: HS-CAN 500 kbps + MS-CAN 125 kbps (Pin 3/11) + K-Line
 // Includes Live P1 CarConfig Sector-0 & Multi-ECU RAM-SBL Read/Write Engine
 // Copyright (C) 2026 Ayem Kaan Yildirim — Licensed under GNU GPL-3.0
+// SPDX-License-Identifier: GPL-3.0-or-later
 // ============================================================================
 
 #define WIN32_LEAN_AND_MEAN
