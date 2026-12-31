@@ -1,7 +1,7 @@
 <!doctype html>
 <!--
   ============================================================================
-  Volvo PassThru CEM v2.30.01 · J2534 Diagnostic Suite (GPL-3.0 Open Source)
+  Volvo PassThru CEM v2.30.02 · J2534 Diagnostic Suite (GPL-3.0 Open Source)
   Author  : Kaan Yıldırım (Ayem Kaan Yildirim)
   Website : https://kaanyildirim.com/
   GitHub  : https://github.com/AyemKaan
@@ -133,6 +133,10 @@ tr:hover td{background:#e0f2fe}
       <label for="deviceSelect" data-i="vciLabel">J2534 Interface:</label>
       <select id="deviceSelect"></select>
       <button id="connect" class="primary" data-i="connect">Connect</button>
+      <label id="strictReadOnlyLabel" style="display:flex;align-items:center;gap:3px;font-size:10.5px;font-weight:700;color:#fde68a;cursor:pointer;padding:0 4px" title="Latch transport-layer read-only allowlist for the entire session (blocks writes, clears, actuations, raw terminal and SBL)">
+        <input id="strictReadOnlyChk" type="checkbox" style="width:auto;height:auto;margin:0">
+        <span>Read-Only</span>
+      </label>
       <button id="refresh" data-i="refresh">Refresh</button>
       <button id="toggleDll" data-i="customDllBtn">DLL...</button>
     </div>
@@ -425,6 +429,7 @@ tr:hover td{background:#e0f2fe}
       <div class="action-bar">
         <div class="toolbar-group">
           <strong data-i="terminalTitle">Raw Hex Terminal (Volvo D2 & UDS):</strong>
+          <span style="font-size:10.5px;color:#64748b" title="Sends raw CAN frames directly; automatically disabled during a Read-Only Session">(Raw CAN sender · locked in Read-Only Session)</span>
           <select id="terminalBusSelect" style="width:140px">
             <option value="HS_CAN">HS-CAN (500k)</option>
             <option value="MS_CAN">MS-CAN (125k)</option>
@@ -770,14 +775,14 @@ tr:hover td{background:#e0f2fe}
 
   <footer class="statusbar">
     <div id="activity">Ready</div>
-    <div style="font-size:11px;color:#94a3b8">Volvo PassThru CEM v2.30.01 · Native C++ J2534 Engine · <a href="https://github.com/AyemKaan/volvo-passthru-cem/blob/main/LICENSE" target="_blank" rel="noopener" style="color:#4ade80;text-decoration:none">GPL-3.0 License</a> · by <a href="https://kaanyildirim.com/" target="_blank" rel="noopener" style="color:#38bdf8;text-decoration:none">Kaan Yıldırım</a> · <a href="https://kaanyildirim.com/" target="_blank" rel="noopener" style="color:#cbd5e1;text-decoration:none">kaanyildirim.com</a> · <a href="https://github.com/AyemKaan/volvo-passthru-cem" target="_blank" rel="noopener" style="color:#cbd5e1;text-decoration:none">GitHub</a></div>
+    <div style="font-size:11px;color:#94a3b8">Volvo PassThru CEM v2.30.02 · Native C++ J2534 Engine · <a href="https://github.com/AyemKaan/volvo-passthru-cem/blob/main/LICENSE" target="_blank" rel="noopener" style="color:#4ade80;text-decoration:none">GPL-3.0 License</a> · by <a href="https://kaanyildirim.com/" target="_blank" rel="noopener" style="color:#38bdf8;text-decoration:none">Kaan Yıldırım</a> · <a href="https://kaanyildirim.com/" target="_blank" rel="noopener" style="color:#cbd5e1;text-decoration:none">kaanyildirim.com</a> · <a href="https://github.com/AyemKaan/volvo-passthru-cem" target="_blank" rel="noopener" style="color:#cbd5e1;text-decoration:none">GitHub</a></div>
     <div id="firmware" class="mono">--</div>
   </footer>
 </div>
 
 <script>
 // ============================================================================
-// Volvo PassThru CEM v2.30.01 · Full 6-Tab Open Source Frontend (GPL-3.0)
+// Volvo PassThru CEM v2.30.02 · Full 6-Tab Open Source Frontend (GPL-3.0)
 // Author  : Kaan Yıldırım (Ayem Kaan Yildirim)
 // Website : https://kaanyildirim.com/
 // GitHub  : https://github.com/AyemKaan
@@ -3877,7 +3882,7 @@ if ($('customConnect')) $('customConnect').addEventListener('click', async () =>
   const dll = $('customDll').value.trim();
   if (!dll) return;
   $('activity').textContent = `Loading custom DLL (${dll})...`;
-  const res = await apiCall('connect', { device: dll, profile: $('profileSelect').value });
+  const res = await apiCall('connect', { device: dll, profile: $('profileSelect').value, readOnly: !!($('strictReadOnlyChk') && $('strictReadOnlyChk').checked) });
   if (res && res.success) {
     state.connected = true;
     $('connection').textContent = 'CONNECTED';
@@ -3905,10 +3910,14 @@ async function ensureConnected() {
   const device = $('deviceSelect').value;
   $('activity').textContent = `J2534 bağlantısı başlatılıyor (${device})...`;
   logTo('serviceLog', `J2534 bağlantısı başlatılıyor: ${device}...`);
-  const res = await apiCall('connect', { device, profile: $('profileSelect').value });
+  const res = await apiCall('connect', { device, profile: $('profileSelect').value, readOnly: !!($('strictReadOnlyChk') && $('strictReadOnlyChk').checked) });
   if (res && res.success) {
     state.connected = true;
-    $('connection').textContent = 'CONNECTED';
+    $('connection').textContent = res.readOnlySession ? 'CONNECTED (READ-ONLY)' : 'CONNECTED';
+    if (res.readOnlySession && $('strictReadOnlyChk')) {
+      $('strictReadOnlyChk').checked = true;
+      $('strictReadOnlyChk').disabled = true;
+    }
     $('connLed').classList.add('on');
     $('voltage').textContent = (res.voltage && res.voltage > 0) ? res.voltage.toFixed(1) + ' V' : '-- V';
     $('activity').textContent = `Bağlandı: ${device}`;
@@ -3935,10 +3944,14 @@ async function ensureConnected() {
 $('connect').addEventListener('click', async () => {
   const device = $('deviceSelect').value;
   $('activity').textContent = `Connecting to ${device}...`;
-  const res = await apiCall('connect', { device, profile: $('profileSelect').value });
+  const res = await apiCall('connect', { device, profile: $('profileSelect').value, readOnly: !!($('strictReadOnlyChk') && $('strictReadOnlyChk').checked) });
   if (res && res.success) {
     state.connected = true;
-    $('connection').textContent = 'CONNECTED';
+    $('connection').textContent = res.readOnlySession ? 'CONNECTED (READ-ONLY)' : 'CONNECTED';
+    if (res.readOnlySession && $('strictReadOnlyChk')) {
+      $('strictReadOnlyChk').checked = true;
+      $('strictReadOnlyChk').disabled = true;
+    }
     $('connLed').classList.add('on');
     $('voltage').textContent = (res.voltage && res.voltage > 0) ? res.voltage.toFixed(1) + ' V' : '-- V';
     $('activity').textContent = res.message || `Connected: ${device} · Ready for diagnosis.`;
@@ -4337,7 +4350,12 @@ function applyP1CodingPayloadToUi(res) {
     p1BaselineBytes = p1MapRows.map(r => r.val & 0xFF);
     p1DraftBytes = p1BaselineBytes.slice();
     p1BaselineChecksumValid = !!res.checksumValid;
-    p1LiveReadOnly = !!(res.source === 'cem_ecu' && res.readOnly);
+    p1LiveReadOnly = !!(res.source === 'cem_ecu' && (res.readOnly || res.readOnlySession));
+    if (res.readOnlySession && $('strictReadOnlyChk')) {
+      $('strictReadOnlyChk').checked = true;
+      $('strictReadOnlyChk').disabled = true;
+      if ($('connection') && state.connected) $('connection').textContent = 'CONNECTED (READ-ONLY)';
+    }
     if (res.source === 'cem_ecu') p1SourceLabel = p1LiveReadOnly ? 'Canlı PJB 0x4F (MS-CAN · Salt-Okunur)' : 'Canlı CEM 0x50';
     else if (res.source === 'external_file') p1SourceLabel = `Dış Dosya (${res.fileName || res.backupPath || 'CEM'} · ${res.format || ''} ${res.addressing || ''})`;
     else p1SourceLabel = 'Yerel Doğrulanmış Flash Yedeği';
@@ -5245,7 +5263,7 @@ $('exportReportBtn').addEventListener('click', () => {
   </head><body>
   <h2>Volvo PassThru CEM · Vehicle Health Report</h2>
   <p><strong>Generated:</strong> ${dateStr} · <strong>Interface:</strong> ${vci} · <strong>Platform:</strong> ${profile}</p>
-  <p><strong>Software:</strong> Volvo PassThru CEM v2.30.01 (GPL-3.0) by <a href="https://kaanyildirim.com/" target="_blank" rel="noopener">Kaan Yıldırım</a> · <a href="https://github.com/AyemKaan/volvo-passthru-cem" target="_blank" rel="noopener">GitHub</a></p>
+  <p><strong>Software:</strong> Volvo PassThru CEM v2.30.02 (GPL-3.0) by <a href="https://kaanyildirim.com/" target="_blank" rel="noopener">Kaan Yıldırım</a> · <a href="https://github.com/AyemKaan/volvo-passthru-cem" target="_blank" rel="noopener">GitHub</a></p>
   <h3>1. Control Units Status</h3>
   <table><tr><th>Module</th><th>Bus</th><th>Address</th><th>Status</th><th>DTCs</th></tr>`;
   volvoModulesCatalog.forEach(m => {
@@ -5253,7 +5271,7 @@ $('exportReportBtn').addEventListener('click', () => {
   });
   reportHtml += `</table><h3>2. Diagnostic Trouble Codes (DTC)</h3>`;
   reportHtml += $('dtcs').innerHTML ? `<table>${$('dtcs').innerHTML}</table>` : `<p>No trouble codes present.</p>`;
-  reportHtml += `<div class="rep-foot">Volvo PassThru CEM v2.30.01 (GPL-3.0) · by <a href="https://kaanyildirim.com/" target="_blank" rel="noopener">Kaan Yıldırım</a> · <a href="https://kaanyildirim.com/" target="_blank" rel="noopener">kaanyildirim.com</a> · <a href="https://github.com/AyemKaan/volvo-passthru-cem" target="_blank" rel="noopener">https://github.com/AyemKaan/volvo-passthru-cem</a></div></body></html>`;
+  reportHtml += `<div class="rep-foot">Volvo PassThru CEM v2.30.02 (GPL-3.0) · by <a href="https://kaanyildirim.com/" target="_blank" rel="noopener">Kaan Yıldırım</a> · <a href="https://kaanyildirim.com/" target="_blank" rel="noopener">kaanyildirim.com</a> · <a href="https://github.com/AyemKaan/volvo-passthru-cem" target="_blank" rel="noopener">https://github.com/AyemKaan/volvo-passthru-cem</a></div></body></html>`;
 
   const blob = new Blob([reportHtml], { type: 'text/html' });
   const url = URL.createObjectURL(blob);
@@ -6354,7 +6372,7 @@ refreshDevices();
 refreshCemCrackerPorts();
 updateSblTargetUi();
 window.refreshSblBackups();
-console.info('%cVolvo PassThru CEM v2.30.01%c by Kaan Yıldırım · https://kaanyildirim.com/ · https://github.com/AyemKaan/volvo-passthru-cem', 'background:#0284c7;color:#fff;padding:2px 6px;border-radius:3px;font-weight:700', 'color:#0f172a;font-weight:600');
+console.info('%cVolvo PassThru CEM v2.30.02%c by Kaan Yıldırım · https://kaanyildirim.com/ · https://github.com/AyemKaan/volvo-passthru-cem', 'background:#0284c7;color:#fff;padding:2px 6px;border-radius:3px;font-weight:700', 'color:#0f172a;font-weight:600');
 </script>
 </body>
 </html>

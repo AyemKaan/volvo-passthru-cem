@@ -1,5 +1,5 @@
 // ============================================================================
-// Volvo PassThru CEM v2.30.01 · Full 6-Tab Open Source J2534 Suite (GPL-3.0)
+// Volvo PassThru CEM v2.30.02 · Full 6-Tab Open Source J2534 Suite (GPL-3.0)
 // Author  : Kaan Yıldırım (Ayem Kaan Yildirim)
 // Website : https://kaanyildirim.com/
 // GitHub  : https://github.com/AyemKaan
@@ -149,11 +149,49 @@ struct J2534Interface {
 
     bool isConnected = false;
     bool isSimulator = false;
+    bool readOnlySession = false;
+    std::string readOnlyReason = "";
     std::string deviceName = "";
 };
 
 static J2534Interface g_vci;
 static std::mutex g_vciMutex;
+
+static void LatchReadOnlySession_Locked(const std::string& reason) {
+    if (!g_vci.readOnlySession) {
+        g_vci.readOnlySession = true;
+        g_vci.readOnlyReason = reason.empty() ? "READ_ONLY_SESSION" : reason;
+    } else if (g_vci.readOnlyReason.empty() && !reason.empty()) {
+        g_vci.readOnlyReason = reason;
+    }
+}
+
+// Strict deny-by-default outbound allowlist enforced at the common transport layer
+// whenever g_vci.readOnlySession is latched.
+static bool IsD2RequestAllowedInReadOnly(const std::vector<uint8_t>& serviceAndParams) {
+    if (serviceAndParams.empty()) return false;
+    const uint8_t sid = serviceAndParams[0];
+    // 0xB9: Read Data Block (F0/F5/F8/FA/FB/FC...)
+    if (sid == 0xB9) return serviceAndParams.size() >= 2;
+    // 0xAE: Read DTCs (sub-functions 0x01, 0x02, 0x03, 0x11 only)
+    if (sid == 0xAE) {
+        if (serviceAndParams.size() < 2) return false;
+        const uint8_t sub = serviceAndParams[1];
+        return (sub == 0x01 || sub == 0x02 || sub == 0x03 || sub == 0x11);
+    }
+    // 0xA6: Read Data By Identifier (live data), 0xA7: Read Freeze Frame
+    if (sid == 0xA6 || sid == 0xA7) return serviceAndParams.size() >= 2;
+    // Reject everything else (0xB8 Write Block, 0xAF Clear DTC, 0xB2 Actuation, 0xBE SecurityAccess, 0xFF ProgMode/SBL/Reset, ...)
+    return false;
+}
+
+static bool IsIsoTpRequestAllowedInReadOnly(const std::vector<uint8_t>& reqPayload) {
+    if (reqPayload.empty()) return false;
+    const uint8_t sid = reqPayload[0];
+    // OBD-II read modes (01, 02, 03, 07, 09, 0A) & UDS read/keepalive (19, 22, 3E)
+    return (sid == 0x01 || sid == 0x02 || sid == 0x03 || sid == 0x07 ||
+            sid == 0x09 || sid == 0x0A || sid == 0x19 || sid == 0x22 || sid == 0x3E);
+}
 
 // Asynchronous RAM-SBL Job State (Prevents concurrent CAN polling during EEPROM/Flash SBL ops)
 static std::atomic<bool> g_sblBusy(false);
@@ -411,6 +449,9 @@ static bool SendReceiveIsoTpOnBus_Locked(bool useMsCan, uint32_t txCanId, uint32
         return false;
     }
     if (reqPayload.empty()) return false;
+    if (g_vci.readOnlySession && !IsIsoTpRequestAllowedInReadOnly(reqPayload)) {
+        return false;
+    }
 
     DrainRxBufferOnChannel_Locked(chan);
 
@@ -621,6 +662,9 @@ static bool SendReceiveD2_Locked(bool useMsCan, uint8_t ecuAddr,
         return false;
     }
     if (serviceAndParams.empty()) return false;
+    if (g_vci.readOnlySession && !IsD2RequestAllowedInReadOnly(serviceAndParams)) {
+        return false;
+    }
 
     std::vector<uint8_t> fullReq;
     fullReq.reserve(1 + serviceAndParams.size());
@@ -889,19 +933,23 @@ static std::string ReadPhysicalVin_Locked() {
             std::string v = extractVin(resp, 3);
             if (!v.empty()) return v;
         }
-        if (SendReceiveD2_Locked(false, d2VinNodes[i], { 0xB8 }, resp, 220) && resp.size() >= 19 && resp[1] == 0xF8) {
+        if (!g_vci.readOnlySession &&
+            SendReceiveD2_Locked(false, d2VinNodes[i], { 0xB8 }, resp, 220) && resp.size() >= 19 && resp[1] == 0xF8) {
             std::string v = extractVin(resp, 2);
             if (!v.empty()) return v;
         }
     }
-    // 1b. Read-only MS-CAN fallback for MY2011-2012 P1 PJB (D2 address 0x4F)
+    // 1b. Strictly read-only MS-CAN fallback for MY2011-2012 P1 PJB (D2 address 0x4F)
+    // NOTE: Service 0xB8 is intentionally NEVER sent on PJB 0x4F (VIDA 3420 classifies 0xB8 as Write Data Block By Offset).
     if (g_vci.hasMsCan) {
-        if (SendReceiveD2_Locked(true, 0x4F, { 0xB9, 0xF0 }, resp, 220) && resp.size() >= 20 && resp[1] == 0xF9) {
+        if (SendReceiveD2_Locked(true, 0x4F, { 0xB9, 0xFB }, resp, 260) && resp.size() >= 20 && resp[1] == 0xF9 && resp[2] == 0xFB) {
+            LatchReadOnlySession_Locked("PJB_0x4F_MS_CAN");
             std::string v = extractVin(resp, 3);
             if (!v.empty()) return v;
         }
-        if (SendReceiveD2_Locked(true, 0x4F, { 0xB8 }, resp, 220) && resp.size() >= 19 && resp[1] == 0xF8) {
-            std::string v = extractVin(resp, 2);
+        if (SendReceiveD2_Locked(true, 0x4F, { 0xB9, 0xF0 }, resp, 260) && resp.size() >= 11 && resp[1] == 0xF9 && resp[2] == 0xF0) {
+            LatchReadOnlySession_Locked("PJB_0x4F_MS_CAN");
+            std::string v = extractVin(resp, 3);
             if (!v.empty()) return v;
         }
     }
@@ -1226,6 +1274,8 @@ static void DisconnectVci_Locked() {
     g_vci.p2RelayActive = false;
     g_vci.isConnected = false;
     g_vci.isSimulator = false;
+    g_vci.readOnlySession = false;
+    g_vci.readOnlyReason.clear();
 }
 
 static void DisconnectVci() {
@@ -1234,13 +1284,18 @@ static void DisconnectVci() {
 }
 
 // Connect to VCI
-bool ConnectVci(const std::string& targetInput, const std::string& profileHint, std::string& outMsg, double& outVoltage) {
+bool ConnectVci(const std::string& targetInput, const std::string& profileHint, std::string& outMsg, double& outVoltage, bool forceReadOnly = false) {
     std::lock_guard<std::mutex> lock(g_vciMutex);
 
     std::string target = UnescapeJsonString(targetInput);
 
     if (g_vci.isConnected) {
         DisconnectVci_Locked();
+    }
+    g_vci.readOnlySession = false;
+    g_vci.readOnlyReason.clear();
+    if (forceReadOnly) {
+        LatchReadOnlySession_Locked("USER_REQUESTED_READ_ONLY");
     }
 
     std::vector<RegistryDevice> devices = EnumerateJ2534Devices();
@@ -1444,6 +1499,9 @@ bool ConnectVci(const std::string& targetInput, const std::string& profileHint, 
 
     g_vci.isConnected = true;
     g_vci.isSimulator = false;
+    if (forceReadOnly) {
+        LatchReadOnlySession_Locked("USER_REQUESTED_READ_ONLY");
+    }
 
     // 4. Start Volvo D2 KeepDiagSession (0x000FFFFE: D8 00 00 00 00 00 00 00 every 4000ms) on HS-CAN & MS-CAN
     StartD2KeepDiagSession_Locked();
@@ -1533,7 +1591,7 @@ std::string LoadHtmlFile() {
         ss << fRel.rdbuf();
         return ss.str();
     }
-    return "<html><body><h2>Volvo PassThru CEM v2.30.01</h2><p>Place <code>index.html</code> next to <code>volvo_diag_server.exe</code>.</p><p>by <a href=\"https://kaanyildirim.com/\">Kaan Yıldırım</a> · <a href=\"https://github.com/AyemKaan/volvo-passthru-cem\">https://github.com/AyemKaan/volvo-passthru-cem</a> (GNU GPL-3.0)</p></body></html>";
+    return "<html><body><h2>Volvo PassThru CEM v2.30.02</h2><p>Place <code>index.html</code> next to <code>volvo_diag_server.exe</code>.</p><p>by <a href=\"https://kaanyildirim.com/\">Kaan Yıldırım</a> · <a href=\"https://github.com/AyemKaan/volvo-passthru-cem\">https://github.com/AyemKaan/volvo-passthru-cem</a> (GNU GPL-3.0)</p></body></html>";
 }
 
 // HTTP Response Helper
@@ -1795,6 +1853,59 @@ static uint8_t CalculateP1CarConfigChecksum(const uint8_t* cc142) {
         sum = (uint8_t)((sum + cc142[i]) & 0xFF);
     }
     return sum;
+}
+
+static bool ValidateStrictP1CarConfigPayload(const std::vector<uint8_t>& payload,
+                                             uint8_t& outStoredCks,
+                                             uint8_t& outCalcCks,
+                                             std::string& outErr) {
+    outStoredCks = 0;
+    outCalcCks = 0;
+    if (payload.size() != 142) {
+        outErr = "CarConfig payload must be exactly 142 bytes (received " + std::to_string(payload.size()) + " bytes).";
+        return false;
+    }
+    if (payload[0] != 0x8C) {
+        char hb[8]; sprintf(hb, "0x%02X", payload[0]);
+        outErr = std::string("Invalid CarConfig header byte (expected 0x8C, received ") + hb + ").";
+        return false;
+    }
+    outStoredCks = payload[1];
+    outCalcCks = CalculateP1CarConfigChecksum(payload.data());
+    if (outStoredCks != outCalcCks) {
+        char sb[8], cb[8];
+        sprintf(sb, "0x%02X", outStoredCks);
+        sprintf(cb, "0x%02X", outCalcCks);
+        outErr = std::string("Invalid CarConfig $C101 checksum (stored ") + sb + ", calculated " + cb + ").";
+        return false;
+    }
+    outErr.clear();
+    return true;
+}
+
+static bool VerifyRepeatableCarConfigReads(const std::vector<uint8_t>& first,
+                                            const std::vector<uint8_t>& second,
+                                            std::string& outErr) {
+    uint8_t s1 = 0, c1 = 0, s2 = 0, c2 = 0;
+    std::string e1, e2;
+    if (!ValidateStrictP1CarConfigPayload(first, s1, c1, e1)) {
+        outErr = "Read #1 failed validation: " + e1;
+        return false;
+    }
+    if (!ValidateStrictP1CarConfigPayload(second, s2, c2, e2)) {
+        outErr = "Read #2 failed validation: " + e2;
+        return false;
+    }
+    if (first != second) {
+        size_t diffByte = 0;
+        for (size_t i = 0; i < first.size(); i++) {
+            if (first[i] != second[i]) { diffByte = i; break; }
+        }
+        outErr = "Non-repeatable CarConfig acquisition: Read #1 and Read #2 differed at byte " + std::to_string(diffByte) + ".";
+        return false;
+    }
+    outErr.clear();
+    return true;
 }
 
 static std::string GetExeDir() {
@@ -2722,8 +2833,9 @@ static bool ExecuteP1Sector0CarConfigWrite_Locked(const std::vector<uint8_t>& pi
         if (g_vci.hasMsCan) {
             std::vector<uint8_t> rxPjb;
             if (SendReceiveD2_Locked(true, 0x4F, { 0xB9, 0xFC }, rxPjb, 500) &&
-                rxPjb.size() >= 145 && rxPjb[1] == 0xF9 && rxPjb[2] == 0xFC) {
-                outJsonResp = "{\"success\":false,\"errorCode\":\"READ_ONLY_VARIANT_LOCK\",\"error\":\"READ_ONLY_VARIANT_LOCK: MY2011-2012 PJB 0x4F (MS-CAN) algılandı. Bu varyantın PBL/RAM-SBL yazma protokolü henüz canlı doğrulanmadığı için yalnızca salt-okunur okuma ve Dry-Run desteklenir; canlı yazma güvenlik gereği kilitlidir.\"}";
+                rxPjb.size() == 145 && rxPjb[1] == 0xF9 && rxPjb[2] == 0xFC) {
+                LatchReadOnlySession_Locked("PJB_0x4F_MS_CAN");
+                outJsonResp = "{\"success\":false,\"errorCode\":\"READ_ONLY_VARIANT_LOCK\",\"readOnlySession\":true,\"readOnlyReason\":\"PJB_0x4F_MS_CAN\",\"error\":\"READ_ONLY_VARIANT_LOCK: MY2011-2012 PJB 0x4F (MS-CAN) algılandı. Bu varyantın PBL/RAM-SBL yazma protokolü henüz canlı doğrulanmadığı için oturum salt-okunur kilitlendi.\"}";
                 return false;
             }
         }
@@ -5460,7 +5572,7 @@ static void AppendP1CarConfigStateFields(std::ostringstream& ss,
     std::string checksumHex = "";
     std::string calcChecksumHex = "";
     bool checksumValid = false;
-    if (rawCcBytes.size() >= 142 && rawCcBytes[0] == 0x8C) {
+    if (rawCcBytes.size() == 142 && rawCcBytes[0] == 0x8C) {
         uint8_t calcCks = CalculateP1CarConfigChecksum(rawCcBytes.data());
         checksumValid = (calcCks == rawCcBytes[1]);
         char cb[8], ccb[8];
@@ -8361,6 +8473,51 @@ static int RunOfflineSelfTests() {
             f5Can == "31376483 AA" && f5App == "31394877 AA" && f5Loc == "31376329 AB" &&
             cks02 && cks06 == 0x2E,
             "MY2011-2012 PJB 0x4F B9 F0/F5 BCD+ASCII decode & CarConfig JC 0x02->0x06 checksum (0x2A->0x2E)");
+
+        // Transport-layer read-only allowlist verification (blocks 0xB8/0xBE/0xAF/0xB2/0xFF/UDS writes before adapter)
+        bool d2AllowOk = IsD2RequestAllowedInReadOnly({ 0xB9, 0xF0 }) &&
+                         IsD2RequestAllowedInReadOnly({ 0xB9, 0xF5 }) &&
+                         IsD2RequestAllowedInReadOnly({ 0xB9, 0xFC }) &&
+                         IsD2RequestAllowedInReadOnly({ 0xAE, 0x11 }) &&
+                         IsD2RequestAllowedInReadOnly({ 0xA6, 0x01 }) &&
+                         !IsD2RequestAllowedInReadOnly({ 0xB8 }) &&
+                         !IsD2RequestAllowedInReadOnly({ 0xBE, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06 }) &&
+                         !IsD2RequestAllowedInReadOnly({ 0xAF }) &&
+                         !IsD2RequestAllowedInReadOnly({ 0xAF, 0x11 }) &&
+                         !IsD2RequestAllowedInReadOnly({ 0xB2, 0x01 }) &&
+                         !IsD2RequestAllowedInReadOnly({ 0xFF, 0x86 }) &&
+                         !IsD2RequestAllowedInReadOnly({});
+        bool isoAllowOk = IsIsoTpRequestAllowedInReadOnly({ 0x22, 0xF1, 0x90 }) &&
+                          IsIsoTpRequestAllowedInReadOnly({ 0x09, 0x02 }) &&
+                          IsIsoTpRequestAllowedInReadOnly({ 0x19, 0x02, 0xFF }) &&
+                          IsIsoTpRequestAllowedInReadOnly({ 0x3E, 0x00 }) &&
+                          !IsIsoTpRequestAllowedInReadOnly({ 0x04 }) &&
+                          !IsIsoTpRequestAllowedInReadOnly({ 0x14, 0xFF, 0xFF, 0xFF }) &&
+                          !IsIsoTpRequestAllowedInReadOnly({ 0x27, 0x01 }) &&
+                          !IsIsoTpRequestAllowedInReadOnly({ 0x2E, 0xF1, 0x90, 0x00 }) &&
+                          !IsIsoTpRequestAllowedInReadOnly({ 0x31, 0x01, 0x00 }) &&
+                          !IsIsoTpRequestAllowedInReadOnly({ 0x11, 0x01 });
+        chk(d2AllowOk && isoAllowOk,
+            "Read-only transport allowlist permits B9/AE/A6/22/09/19 and blocks 0xB8/0xBE/0xAF/0xB2/0xFF/UDS writes");
+
+        // Strict exact 142-byte + 0x8C header + checksum + repeatable double-read checks
+        synCc[35] = 0x02;
+        synCc[1] = 0x2A;
+        std::vector<uint8_t> ccTrunc(synCc.begin(), synCc.begin() + 141);
+        std::vector<uint8_t> ccOver = synCc; ccOver.push_back(0x00);
+        std::vector<uint8_t> ccBadHdr = synCc; ccBadHdr[0] = 0x00;
+        std::vector<uint8_t> ccBadCks = synCc; ccBadCks[1] = 0x2B;
+        std::vector<uint8_t> ccMismatch = synCc; ccMismatch[35] = 0x06; ccMismatch[1] = 0x2E;
+        uint8_t st = 0, ca = 0; std::string vErr;
+        bool integrityOk = ValidateStrictP1CarConfigPayload(synCc, st, ca, vErr) &&
+                           !ValidateStrictP1CarConfigPayload(ccTrunc, st, ca, vErr) &&
+                           !ValidateStrictP1CarConfigPayload(ccOver, st, ca, vErr) &&
+                           !ValidateStrictP1CarConfigPayload(ccBadHdr, st, ca, vErr) &&
+                           !ValidateStrictP1CarConfigPayload(ccBadCks, st, ca, vErr) &&
+                           VerifyRepeatableCarConfigReads(synCc, synCc, vErr) &&
+                           !VerifyRepeatableCarConfigReads(synCc, ccMismatch, vErr);
+        chk(integrityOk,
+            "Strict 142-byte CarConfig validation & repeatable double-read rejection");
     }
 
     std::cout << (failures == 0 ? "ALL_SELFTESTS_PASSED\n" : "SELFTEST_FAILURES_DETECTED\n");
@@ -8386,6 +8543,33 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
         return;
     }
 
+    // Session-wide Read-Only Lock (defense-in-depth above transport allowlist)
+    bool isMutatingOrArbitrary = (endpoint == "/api/clear_dtc" || endpoint == "/api/write_ima" ||
+                                  endpoint == "/api/write_vin" || endpoint == "/api/service_routine" ||
+                                  endpoint == "/api/actuator" || endpoint == "/api/terminal_send" ||
+                                  endpoint == "/api/write_coding" || endpoint == "/api/immo_operation" ||
+                                  endpoint == "/api/sbl_probe" || endpoint == "/api/sbl_read" ||
+                                  (endpoint == "/api/write_p1_carconfig" && !GetJsonBool(body, "dryRun", false)) ||
+                                  (endpoint == "/api/sbl_write" && !GetJsonBool(body, "dryRun", false)));
+    if (isMutatingOrArbitrary) {
+        bool roLocked = false;
+        std::string roReason;
+        {
+            std::lock_guard<std::mutex> vlk(g_vciMutex);
+            roLocked = g_vci.readOnlySession;
+            roReason = g_vci.readOnlyReason;
+        }
+        if (roLocked) {
+            SendHttpResponse(sock, "application/json",
+                "{\"success\":false,\"errorCode\":\"READ_ONLY_SESSION_LOCK\",\"readOnlySession\":true,\"readOnlyReason\":\"" +
+                EscapeJson(roReason) +
+                "\",\"error\":\"READ_ONLY_SESSION_LOCK: Oturum salt-okunur modda kilitli (" +
+                EscapeJson(roReason) +
+                "). Yazma, silme, aktüasyon, ham CAN terminali ve programlama komutları engellendi.\"}");
+            return;
+        }
+    }
+
     if (endpoint == "/api/service_reference") {
         jsonResp = BuildServiceReferenceResponse(body);
     }
@@ -8405,6 +8589,7 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
     else if (endpoint == "/api/connect") {
         std::string target = GetJsonString(body, "device");
         std::string prof = GetJsonString(body, "profile");
+        bool requestedReadOnly = GetJsonBool(body, "readOnly", false);
         
         // Auto-select physical J2534 hardware (Teensy/top device first unless Mongoose explicitly requested)
         if (target.empty() || target == "auto") {
@@ -8428,7 +8613,7 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
         if (target.empty() || target == "auto" || target == "mongoose") {
             msg = "Fiziksel J2534 cihazı bulunamadı (Otomatik simülatör geçişi devre dışı).";
         } else {
-            ok = ConnectVci(target, prof, msg, volt);
+            ok = ConnectVci(target, prof, msg, volt, requestedReadOnly);
         }
 
         std::string snapPlat, snapCemType, snapVin;
@@ -8453,13 +8638,16 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
             snapVin = g_car.vin;
         }
 
-        bool snapHasMs = false, snapHasK = false, snapKeepAlive = false, snapP2Relay = false;
+        bool snapHasMs = false, snapHasK = false, snapKeepAlive = false, snapP2Relay = false, snapRoSession = false;
+        std::string snapRoReason;
         {
             std::lock_guard<std::mutex> vlk(g_vciMutex);
             snapHasMs = g_vci.hasMsCan;
             snapHasK = g_vci.hasKLine;
             snapKeepAlive = g_vci.keepAliveActive;
             snapP2Relay = g_vci.p2RelayActive;
+            snapRoSession = g_vci.readOnlySession;
+            snapRoReason = g_vci.readOnlyReason;
         }
         std::string protoMode = (snapPlat == "P3") ? "UDS (ISO 15765) + OBD-II" : "Volvo D2-on-CAN (0x000FFFFE) + UDS + OBD-II";
 
@@ -8470,6 +8658,8 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
            << ",\"hasKLine\":" << (snapHasK ? "true" : "false")
            << ",\"keepAliveActive\":" << (snapKeepAlive ? "true" : "false")
            << ",\"p2RelayActive\":" << (snapP2Relay ? "true" : "false")
+           << ",\"readOnlySession\":" << (snapRoSession ? "true" : "false")
+           << ",\"readOnlyReason\":\"" << EscapeJson(snapRoReason) << "\""
            << ",\"protocolMode\":\"" << EscapeJson(protoMode) << "\""
            << ",\"platform\":\"" << EscapeJson(snapPlat) << "\""
            << ",\"cemType\":\"" << EscapeJson(snapCemType) << "\""
@@ -8602,10 +8792,12 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
                     // Probe Volvo P1 2-byte DTC readout (0xAE 0x11) first
                     if (SendReceiveD2_Locked(t.msCan, t.nodeId, { 0xAE, 0x11 }, d2rx, 220) && d2rx.size() >= 2) {
                         if (d2rx[1] == 0xEE) {
+                            if (t.nodeId == 0x4F && t.msCan) LatchReadOnlySession_Locked("PJB_0x4F_MS_CAN");
                             markResponded(t.name);
                             parseD2WordDtcs(t.name, d2rx, 0x11);
                             continue;
                         } else if (d2rx[1] == 0x7F) {
+                            if (t.nodeId == 0x4F && t.msCan) LatchReadOnlySession_Locked("PJB_0x4F_MS_CAN");
                             markResponded(t.name);
                         }
                     }
@@ -9443,7 +9635,10 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
                 }
                 // Read-only MS-CAN fallback for MY2011-2012 P1 PJB (0x4F) when HS-CAN CEM (0x40/0x50) does not answer
                 if (!alive && strcmp(t.name, "CEM") == 0 && g_vci.hasMsCan) {
-                    if (queryD2IdentNode(true, 0x4F, "D2 Node 0x4F (MS-CAN · PJB Read-Only)")) return true;
+                    if (queryD2IdentNode(true, 0x4F, "D2 Node 0x4F (MS-CAN · PJB Read-Only)")) {
+                        LatchReadOnlySession_Locked("PJB_0x4F_MS_CAN");
+                        return true;
+                    }
                 }
             }
             return false;
@@ -9656,6 +9851,11 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
         bool useLocalBackup = GetJsonBool(body, "useLocalBackup", false);
         bool cemResponded = false;
         bool readOnlyVariant = false;
+        bool doubleReadVerified = false;
+        bool pjbIntegrityFailed = false;
+        std::string pjbIntegrityErr = "";
+        bool sessionRo = false;
+        std::string sessionRoReason = "";
         std::string sourceStr = "offline_catalog_defaults";
         std::string ccProtocol = "";
         std::string vehInfoHex = "";
@@ -9687,28 +9887,45 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
                     }
                 }
 
-                // Priority 1b: MY2011-2012 P1 PJB fallback on MS-CAN 125 kbps (D2 0x4F, strictly read-only)
+                // Priority 1b: MY2011-2012 P1 PJB fallback on MS-CAN 125 kbps (D2 0x4F, strictly read-only + exact 142B + double-read)
                 if (!cemResponded && g_vci.hasMsCan) {
-                    std::vector<uint8_t> rxCcd;
-                    if (SendReceiveD2_Locked(true, 0x4F, { 0xB9, 0xFC }, rxCcd, 800) && rxCcd.size() > 5 && rxCcd[1] == 0xF9 && rxCcd[2] == 0xFC) {
-                        cemResponded = true;
+                    std::vector<uint8_t> rxCcd1, rxCcd2;
+                    if (SendReceiveD2_Locked(true, 0x4F, { 0xB9, 0xFC }, rxCcd1, 800) &&
+                        rxCcd1.size() >= 3 && rxCcd1[1] == 0xF9 && rxCcd1[2] == 0xFC) {
+                        LatchReadOnlySession_Locked("PJB_0x4F_MS_CAN");
                         readOnlyVariant = true;
-                        sourceStr = "cem_ecu";
-                        rawCcBytes.assign(rxCcd.begin() + 3, rxCcd.end());
-                        ccProtocol = "Volvo D2 0xB9 0xFC (PJB 0x4F · MS-CAN · READ-ONLY)";
+                        std::vector<uint8_t> cc1(rxCcd1.begin() + 3, rxCcd1.end());
+                        if (!SendReceiveD2_Locked(true, 0x4F, { 0xB9, 0xFC }, rxCcd2, 800) ||
+                            rxCcd2.size() < 3 || rxCcd2[1] != 0xF9 || rxCcd2[2] != 0xFC) {
+                            pjbIntegrityFailed = true;
+                            pjbIntegrityErr = "PJB 0x4F second B9 FC acquisition failed (required for repeatable verification).";
+                        } else {
+                            std::vector<uint8_t> cc2(rxCcd2.begin() + 3, rxCcd2.end());
+                            std::string acqErr;
+                            if (!VerifyRepeatableCarConfigReads(cc1, cc2, acqErr)) {
+                                pjbIntegrityFailed = true;
+                                pjbIntegrityErr = "PJB 0x4F B9 FC integrity check failed: " + acqErr;
+                            } else {
+                                cemResponded = true;
+                                doubleReadVerified = true;
+                                sourceStr = "cem_ecu";
+                                rawCcBytes = cc1;
+                                ccProtocol = "Volvo D2 0xB9 0xFC (PJB 0x4F · MS-CAN · READ-ONLY · 2x Verified)";
 
-                        std::vector<uint8_t> rxInfo;
-                        if (SendReceiveD2_Locked(true, 0x4F, { 0xB9, 0xFB }, rxInfo, 400) && rxInfo.size() > 3 && rxInfo[1] == 0xF9 && rxInfo[2] == 0xFB) {
-                            for (size_t k = 3; k < rxInfo.size(); k++) {
-                                char b[4]; sprintf(b, "%02X", rxInfo[k]);
-                                vehInfoHex += b;
+                                std::vector<uint8_t> rxInfo;
+                                if (SendReceiveD2_Locked(true, 0x4F, { 0xB9, 0xFB }, rxInfo, 400) && rxInfo.size() > 3 && rxInfo[1] == 0xF9 && rxInfo[2] == 0xFB) {
+                                    for (size_t k = 3; k < rxInfo.size(); k++) {
+                                        char b[4]; sprintf(b, "%02X", rxInfo[k]);
+                                        vehInfoHex += b;
+                                    }
+                                }
                             }
                         }
                     }
                 }
 
                 // Priority 2: Volvo P3 UDS ReadDataByIdentifier (0x22 F1 06 then 0x22 F1 A0) on CEM (0x726 -> 0x72E)
-                if (!cemResponded) {
+                if (!cemResponded && !pjbIntegrityFailed) {
                     std::vector<uint8_t> rxCcd;
                     if (SendReceiveIsoTp_Locked(0x726, 0x72E, { 0x22, 0xF1, 0x06 }, rxCcd, 500) && rxCcd.size() > 3 && rxCcd[0] == 0x62) {
                         cemResponded = true;
@@ -9725,37 +9942,55 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
             }
         }
 
-        if (useLocalBackup || !cemResponded) {
-            std::vector<uint8_t> sec0;
-            std::string srcPath, srcDesc, secErr;
-            if (LoadLocalP1BackupSector0(sec0, srcPath, srcDesc, secErr)) {
-                rawCcBytes.assign(sec0.begin() + 0x0100, sec0.begin() + 0x018E);
-                sourceStr = "local_backup";
-                ccProtocol = srcDesc;
-                backupPath = srcPath;
-                vehInfoHex.clear();
-                for (size_t k = 0; k < 247 && k < sec0.size(); k++) {
-                    char b[4]; sprintf(b, "%02X", sec0[k]);
-                    vehInfoHex += b;
+        {
+            std::lock_guard<std::mutex> vlk(g_vciMutex);
+            sessionRo = g_vci.readOnlySession;
+            sessionRoReason = g_vci.readOnlyReason;
+        }
+
+        if (pjbIntegrityFailed) {
+            std::ostringstream es;
+            es << "{\"success\":false,\"errorCode\":\"PJB_INTEGRITY_FAILED\""
+               << ",\"readOnly\":true,\"readOnlySession\":true"
+               << ",\"readOnlyReason\":\"" << EscapeJson(sessionRoReason) << "\""
+               << ",\"error\":\"" << EscapeJson(pjbIntegrityErr) << "\"}";
+            jsonResp = es.str();
+        } else {
+            if (useLocalBackup || !cemResponded) {
+                std::vector<uint8_t> sec0;
+                std::string srcPath, srcDesc, secErr;
+                if (LoadLocalP1BackupSector0(sec0, srcPath, srcDesc, secErr)) {
+                    rawCcBytes.assign(sec0.begin() + 0x0100, sec0.begin() + 0x018E);
+                    sourceStr = "local_backup";
+                    ccProtocol = srcDesc;
+                    backupPath = srcPath;
+                    vehInfoHex.clear();
+                    for (size_t k = 0; k < 247 && k < sec0.size(); k++) {
+                        char b[4]; sprintf(b, "%02X", sec0[k]);
+                        vehInfoHex += b;
+                    }
                 }
             }
-        }
 
-        std::lock_guard<std::mutex> lock(g_carMutex);
-        if (rawCcBytes.size() == 142 && rawCcBytes[0] == 0x8C) {
-            SyncUiFeaturesFromP1CarConfig(rawCcBytes, g_car.cemFeatures);
-        }
+            std::lock_guard<std::mutex> lock(g_carMutex);
+            if (rawCcBytes.size() == 142 && rawCcBytes[0] == 0x8C) {
+                SyncUiFeaturesFromP1CarConfig(rawCcBytes, g_car.cemFeatures);
+            }
 
-        std::ostringstream ss;
-        ss << "{\"success\":true,\"source\":\"" << sourceStr << "\",";
-        ss << "\"readOnly\":" << (readOnlyVariant ? "true" : "false") << ",";
-        ss << "\"protocol\":\"" << EscapeJson(ccProtocol) << "\",";
-        ss << "\"backupPath\":\"" << EscapeJson(backupPath) << "\",";
-        AppendP1CarConfigStateFields(ss, rawCcBytes, vehInfoHex, g_car.cemFeatures,
-                                     g_car.activePlatform, g_car.cemPartNumber,
-                                     g_car.cemType, g_car.shuffleOrder, g_car.baudRate);
-        ss << "}";
-        jsonResp = ss.str();
+            std::ostringstream ss;
+            ss << "{\"success\":true,\"source\":\"" << sourceStr << "\",";
+            ss << "\"readOnly\":" << (readOnlyVariant ? "true" : "false") << ",";
+            ss << "\"readOnlySession\":" << (sessionRo ? "true" : "false") << ",";
+            ss << "\"readOnlyReason\":\"" << EscapeJson(sessionRoReason) << "\",";
+            ss << "\"doubleReadVerified\":" << (doubleReadVerified ? "true" : "false") << ",";
+            ss << "\"protocol\":\"" << EscapeJson(ccProtocol) << "\",";
+            ss << "\"backupPath\":\"" << EscapeJson(backupPath) << "\",";
+            AppendP1CarConfigStateFields(ss, rawCcBytes, vehInfoHex, g_car.cemFeatures,
+                                         g_car.activePlatform, g_car.cemPartNumber,
+                                         g_car.cemType, g_car.shuffleOrder, g_car.baudRate);
+            ss << "}";
+            jsonResp = ss.str();
+        }
     }
     else if (endpoint == "/api/write_p1_carconfig") {
         std::string pinCode = GetJsonString(body, "pin");
@@ -9790,18 +10025,33 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
                         }
                         baseSource = "live_cem_0x50";
                         hasBaseline = true;
-                    } else if (g_vci.hasMsCan &&
-                               SendReceiveD2_Locked(true, 0x4F, { 0xB9, 0xFC }, rxCcd, 800) &&
-                               rxCcd.size() >= 145 && rxCcd[1] == 0xF9 && rxCcd[2] == 0xFC && rxCcd[3] == 0x8C) {
-                        memcpy(&origSector[0x0100], &rxCcd[3], 142);
-                        std::vector<uint8_t> rxVi;
-                        if (SendReceiveD2_Locked(true, 0x4F, { 0xB9, 0xFB }, rxVi, 500) && rxVi.size() > 3 && rxVi[1] == 0xF9) {
-                            size_t copyVi = ((rxVi.size() - 3) < 256) ? (rxVi.size() - 3) : 256;
-                            memcpy(&origSector[0x0000], &rxVi[3], copyVi);
+                    } else if (g_vci.hasMsCan) {
+                        std::vector<uint8_t> rxCcd1, rxCcd2;
+                        if (SendReceiveD2_Locked(true, 0x4F, { 0xB9, 0xFC }, rxCcd1, 800) &&
+                            rxCcd1.size() >= 3 && rxCcd1[1] == 0xF9 && rxCcd1[2] == 0xFC) {
+                            LatchReadOnlySession_Locked("PJB_0x4F_MS_CAN");
+                            std::vector<uint8_t> cc1(rxCcd1.begin() + 3, rxCcd1.end());
+                            std::string acqErr;
+                            if (SendReceiveD2_Locked(true, 0x4F, { 0xB9, 0xFC }, rxCcd2, 800) &&
+                                rxCcd2.size() >= 3 && rxCcd2[1] == 0xF9 && rxCcd2[2] == 0xFC) {
+                                std::vector<uint8_t> cc2(rxCcd2.begin() + 3, rxCcd2.end());
+                                if (VerifyRepeatableCarConfigReads(cc1, cc2, acqErr)) {
+                                    memcpy(&origSector[0x0100], cc1.data(), 142);
+                                    std::vector<uint8_t> rxVi;
+                                    if (SendReceiveD2_Locked(true, 0x4F, { 0xB9, 0xFB }, rxVi, 500) && rxVi.size() > 3 && rxVi[1] == 0xF9) {
+                                        size_t copyVi = ((rxVi.size() - 3) < 256) ? (rxVi.size() - 3) : 256;
+                                        memcpy(&origSector[0x0000], &rxVi[3], copyVi);
+                                    }
+                                    baseSource = "live_pjb_0x4F_readonly_2x_verified";
+                                    baselineReadOnly = true;
+                                    hasBaseline = true;
+                                } else {
+                                    jsonResp = "{\"success\":false,\"errorCode\":\"PJB_INTEGRITY_FAILED\",\"readOnlySession\":true,\"error\":\"" + EscapeJson(acqErr) + "\"}";
+                                }
+                            } else {
+                                jsonResp = "{\"success\":false,\"errorCode\":\"PJB_INTEGRITY_FAILED\",\"readOnlySession\":true,\"error\":\"PJB 0x4F second B9 FC acquisition failed during dry-run.\"}";
+                            }
                         }
-                        baseSource = "live_pjb_0x4F_readonly";
-                        baselineReadOnly = true;
-                        hasBaseline = true;
                     }
                 }
             }
@@ -9949,8 +10199,9 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
                                 if (g_vci.hasMsCan) {
                                     std::vector<uint8_t> rxPjb;
                                     if (SendReceiveD2_Locked(true, 0x4F, { 0xB9, 0xFC }, rxPjb, 500) &&
-                                        rxPjb.size() >= 145 && rxPjb[1] == 0xF9 && rxPjb[2] == 0xFC) {
-                                        jsonResp = "{\"success\":false,\"errorCode\":\"READ_ONLY_VARIANT_LOCK\",\"error\":\"READ_ONLY_VARIANT_LOCK: MY2011-2012 PJB 0x4F (MS-CAN) algılandı. Bu varyantın PBL/RAM-SBL yazma protokolü henüz canlı doğrulanmadığı için yalnızca salt-okunur okuma ve Dry-Run desteklenir; canlı yazma güvenlik gereği kilitlidir.\"}";
+                                        rxPjb.size() == 145 && rxPjb[1] == 0xF9 && rxPjb[2] == 0xFC) {
+                                        LatchReadOnlySession_Locked("PJB_0x4F_MS_CAN");
+                                        jsonResp = "{\"success\":false,\"errorCode\":\"READ_ONLY_VARIANT_LOCK\",\"readOnlySession\":true,\"readOnlyReason\":\"PJB_0x4F_MS_CAN\",\"error\":\"READ_ONLY_VARIANT_LOCK: MY2011-2012 PJB 0x4F (MS-CAN) algılandı. Oturum salt-okunur kilitlendi; canlı yazma desteklenmez.\"}";
                                     } else {
                                         jsonResp = "{\"success\":false,\"error\":\"Mevcut P1 CEM CarConfig (0xB9 0xFC) okunamadı; güvenli yazma iptal edildi.\"}";
                                     }
@@ -10915,7 +11166,7 @@ int main(int argc, char* argv[]) {
     }
     SetConsoleCtrlHandler(ConsoleExitHandler, TRUE);
     std::cout << "=================================================================\n";
-    std::cout << "  Volvo PassThru CEM v2.30.01 · Full 6-Tab Open Source (GPL-3.0) \n";
+    std::cout << "  Volvo PassThru CEM v2.30.02 · Full 6-Tab Open Source (GPL-3.0) \n";
     std::cout << "  by Kaan Yıldırım · https://kaanyildirim.com/\n";
     std::cout << "  GitHub: https://github.com/AyemKaan/volvo-passthru-cem\n";
     std::cout << "  Dual-Bus HS/MS-CAN (Pin 3/11) + K-Line + D2-on-CAN + RAM-SBL   \n";
