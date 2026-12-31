@@ -288,3 +288,9 @@ Run `volvo_diag_server.exe` with `index.html` in the same folder.
 ![Tab 7 Coming Soon: ECM EDC16C34 Multimap v3](docs/screenshots/06b_tab7_ecm_multimap_coming_soon.png)
 
 </div>
+
+---
+
+## Code Signing Policy
+
+Free open-source code signing workflow prepared for [SignPath.io](https://signpath.io) / [SignPath Foundation](https://signpath.org). See [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md) for provenance, team roles, privacy policy, and signature verification instructions (`Get-AuthenticodeSignature .\volvo_diag_server.exe`).
