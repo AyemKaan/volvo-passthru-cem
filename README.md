@@ -118,6 +118,16 @@ flowchart TD
 
 ## 4. Platform & Hardware Compatibility Matrix
 
+> [!IMPORTANT]
+> **Live-Verified Scope vs. Unverified Hardware (`MY2011–2012 PJB 0x4F / 31327215`):**
+> - **Confirmed Live-Working Vehicle / Hardware:** Physically tested and verified **only** on **`2010 Volvo V50 1.6D (P1)`** equipped with:
+>   - **CEM / CEML:** Delphi `PJB_A` **`31254749`** — dual **`MC9S12XDT256`** (`256 KB` Flash + `4 KB` EEPROM, `PartID 0xC001`) using **`CEM 0x50` (`HS-CAN 500k`)** and **`CEML 0x40` (`MS-CAN 125k`)**.
+>   - **DIM:** **`31296236`** (`MC9S12HZ256`, `256 KB` Flash + `2 KB` EEPROM, `MS-CAN 125k`, `0x51`).
+>   - **ECM:** Bosch `EDC16C34` (**`31211076`**, `MPC562`, `2.0 MB` Flash, `HS-CAN 500k`, `0x11 / 0x7A`).
+> - **NOT Yet Live-Verified / Currently Unsupported for Live Read/Write:**
+>   - **Later MY2011–2012 P1 `PJB` / `CEM` variants (`31327215`, VIDA variant `3420`, `MC9S12XDT384` `384 KB` Flash, `MS-CAN 125k` D2 address `0x4F` — e.g., `2012 V50 D3 / D2`):** Not yet live-read or tested with this suite. On these units, `HS-CAN 0x50` queries can time out because `CarConfig` (`D2 B9 FC`) is exposed on `MS-CAN 0x4F`. Although `000031327215` (`MC9S12XDT384`, `PartID 0xC411`) appears in `LookupSblHwProfile` from hardware reference data, its PBL/SBL bootloader compatibility, PIN handshake, and `384 KB` Flash/CarConfig/checksum offsets are **unverified** — do **not** attempt live CarConfig or Flash writes on `31327215` / `0x4F` modules.
+>   - **Other unverified units:** `31296881`, early MY2004–2007 P1 CEMs, and physical Volvo `P2` / `P3` vehicles remain untested on live hardware.
+
 ### Vehicle Platform Support (`DecodeVolvoVinInfo`)
 | Platform | Supported Models | CAN Buses & Protocols | Architecture | Live Verification Status |
 | :--- | :--- | :---: | :--- | :--- |
@@ -131,14 +141,14 @@ flowchart TD
 | Subsystem / ECU | MCU / Flash & Bus | SBL Base / Config | Live-Verified Operations & Safety Interlocks |
 | :--- | :--- | :--- | :--- |
 | **Dual-Bus Diagnostics & Telemetry** | `HS-CAN 500k` (Pins 6/14) + `MS-CAN 125k` (Pins 3/11) | `D2-on-CAN` + `OBD-II` | ✅ `16`-module ID scan · `15/15` module DTC scan & ACK-verified clearing (`0xAF 0x11`, **`0 DTC`**) · `~50 ms` live ECM telemetry & CSV road logger · PIN-free `142 B` `CarConfig` (`0xB9 0xFC`) & `247 B` `VehicleInfo` (`0xB9 0xFB`) reads |
-| **`CEM 0x50`** | `MC9S12XDT256` (`256 KB` Flash + `4 KB` EEPROM) · `HS-CAN 500k` | `0x1400` · `FCLKDIV=0x2B` · PIN (`0xBE -> 0xB9 0x00`) | ✅ Full Flash & EEPROM backups · Atomic Sector-0 (`$C100..$C18D`) `CarConfig` writer · `Diff-Only` `1 KB` Flash sector writes (`$F7FE` 16-bit ROM checksum + `$C101` 8-bit `CarConfig` checksum + `2 KB` PBL tail protection + mandatory pre-write snapshot + `100%` readback verify) |
-| **`CEML 0x40`** | `MC9S12XDT256` (`256 KB` Flash + `4 KB` EEPROM) · `MS-CAN 125k` | `0x1400` · `FCLKDIV=0x13` | ✅ Full Flash & EEPROM backups · `Diff-Only` `1 KB` Flash sector writes (`$73FE = 0x5ACF` Steering Column Lock `SCL` integrity zones & `2 KB` PBL tail strictly protected + `100%` readback verify) |
-| **`DIM 0x51`** | `MC9S12HZ256` (`256 KB` Flash + `2 KB` EEPROM) · `MS-CAN 125k` | `0x3000` · `FCLKDIV=0x27` | ✅ Full Flash & `2 KB` EEPROM backups (`95.21%` identical vs. bench UPA-USB dump) · `Diff-Only` Block-0 `1 KB` Flash sector writes with `100%` readback verify |
+| **`CEM 0x50`** (`HW 31254749`, `PartID 0xC001`) | `MC9S12XDT256` (`256 KB` Flash + `4 KB` EEPROM) · `HS-CAN 500k` | `0x1400` · `FCLKDIV=0x2B` · PIN (`0xBE -> 0xB9 0x00`) | ✅ Full Flash & EEPROM backups · Atomic Sector-0 (`$C100..$C18D`) `CarConfig` writer · `Diff-Only` `1 KB` Flash sector writes (`$F7FE` 16-bit ROM checksum + `$C101` 8-bit `CarConfig` checksum + `2 KB` PBL tail protection + mandatory pre-write snapshot + `100%` readback verify) |
+| **`CEML 0x40`** (`HW 31254749`, `PartID 0xC001`) | `MC9S12XDT256` (`256 KB` Flash + `4 KB` EEPROM) · `MS-CAN 125k` | `0x1400` · `FCLKDIV=0x13` | ✅ Full Flash & EEPROM backups · `Diff-Only` `1 KB` Flash sector writes (`$73FE = 0x5ACF` Steering Column Lock `SCL` integrity zones & `2 KB` PBL tail strictly protected + `100%` readback verify) |
+| **`DIM 0x51`** (`HW 31296236`, `PartID 0x1403`) | `MC9S12HZ256` (`256 KB` Flash + `2 KB` EEPROM) · `MS-CAN 125k` | `0x3000` · `FCLKDIV=0x27` | ✅ Full Flash & `2 KB` EEPROM backups (`95.21%` identical vs. bench UPA-USB dump) · `Diff-Only` Block-0 `1 KB` Flash sector writes with `100%` readback verify |
 | **`ECM 0x11 / 0x7A`** (`Bosch EDC16C34`) | `MPC562` + `ST M58BW016DB` (`2.0 MB` Flash / `256 KB` Cal) · `HS-CAN 500k` | `0x007FC000` (custom `MPC562` SBL) | ✅ Full `2.0 MB` linear Flash backup · `Diff-Only` Flash & `256 KB` Calibration OBD writes (**live-flashed & road-verified:** **[Volvo-V50-1.6D-DV6TED4-EDC16C34](https://github.com/AyemKaan/Volvo-V50-1.6D-DV6TED4-EDC16C34)** `SW 1037503149P403850_` `v3` 3-Mode Multimap — EcoPlus / Stage 1+ Clean Popcorn / Stage 1+ Smoke Hardcut 4500 w/ Mod 3 no 1st/2nd gear limit, Launch 2500, EGR/DPF/ADM/SS Off, Vmax 260 km/h · `BOOT+CBOOT 0x000000..0x03FFFF` locked/protected, live `CFI` sector geometry check, 32-bit BE `0xFADECAFE -> 0xCAFEAFFE` block checksum verification + `100%` readback verify) |
 
 ### Scope & BETA Boundaries
 - **Verified Live Hardware Interfaces:** **[Teensy 4.0 Dual-CAN J2534](https://github.com/AyemKaan/teensy4-dual-can-j2534)** *(author's custom hardware — 100% live-verified across simultaneous HS-CAN 500k + MS-CAN 125k Pins 3/11, all 16 modules, and `CEM`/`CEML`/`DIM`/`ECM` read/write operations)* and **DrewTech MongoosePro JLR** (HS-CAN 500k). Registry enumeration also supports MongoosePro Volvo, Volvo DiCE, Scanmatik 2 Pro, Tactrix OpenPort 2.0, CarDAQ-Plus, and VCX SE drivers.
-- **Unverified / Safety-Locked Scope:** Physical P2/P3 vehicles, UDS service routines/actuators/IMA/VIN writes, and live `DIM` EEPROM odometer writes remain untested on hardware or safety-gated. Key/transponder programming and immobilizer synchronization are intentionally excluded.
+- **Unverified / Safety-Locked Scope:** Later **`MY2011–2012 P1 PJB 0x4F / 31327215 (MC9S12XDT384)`** units (plus `31296881` and early `MY2004–2007` P1 CEMs), physical `P2`/`P3` vehicles, UDS service routines/actuators/IMA/VIN writes, and live `DIM` EEPROM odometer writes remain untested on hardware, unsupported for live read/write, or safety-gated. Key/transponder programming and immobilizer synchronization are intentionally excluded.
 
 ---
 
