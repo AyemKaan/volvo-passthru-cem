@@ -140,6 +140,18 @@ static std::string GetCanonicalFinalPath(const std::string& path) {
 #define CLEAR_TX_BUFFER              0x00000007
 #define CLEAR_RX_BUFFER              0x00000008
 #define STATUS_NOERROR               0x00000000
+#define ERR_TIMEOUT                  0x00000009
+#define ERR_BUFFER_EMPTY             0x00000010
+#define ERR_BUFFER_OVERFLOW          0x00000011
+#define ERR_CHANNEL_IN_USE           0x00000014
+#define J2534_RX_TX_ECHO_MASK        0x00000001UL
+
+static inline unsigned long NormalizeJ2534ReadCount(long status, unsigned long numRx, unsigned long maxCap) {
+    if ((status == STATUS_NOERROR || status == ERR_TIMEOUT || status == ERR_BUFFER_OVERFLOW) && numRx > 0) {
+        return (numRx > maxCap) ? maxCap : numRx;
+    }
+    return 0;
+}
 
 // J2534 SET_CONFIG Parameter IDs (Matches Volvo VehCom2 ChannelList::SetMsBusPins)
 #define CFG_DATA_RATE                0x00000001
@@ -213,6 +225,7 @@ struct J2534Interface {
     unsigned long filterMs11 = 0;
     unsigned long periodicMsKeepId = 0;
     bool hasMsCan = false;
+    bool msCanMuxed = false;
     bool keepAliveActive = false;
 
     // K-Line (Pin 7, ISO9141 10400 bps for Early 1999-2004 P2 Diagnostic Relay)
@@ -234,6 +247,7 @@ static J2534Interface g_vci;
 static std::mutex g_vciMutex;
 
 static void StopP2KLineRelayOpener_Locked();
+static bool EnsureActiveCanBus_Locked(bool wantMsCan);
 
 static void LatchReadOnlySession_Locked(const std::string& reason) {
     if (!g_vci.readOnlySession) {
@@ -433,7 +447,7 @@ static void DrainRxBufferOnChannel_Locked(unsigned long channel) {
     for (int iter = 0; iter < 8; iter++) {
         unsigned long num = 50;
         long st = g_vci.PassThruReadMsgs(channel, rx, &num, 0);
-        if (st != STATUS_NOERROR || num == 0) break;
+        if (NormalizeJ2534ReadCount(st, num, 50) == 0) break;
     }
 }
 
@@ -493,6 +507,7 @@ static bool SendReceiveCan_Locked(uint32_t txCanId, const uint8_t* txData, uint3
         if (!obdReadOk) return false;
     }
 
+    if (!EnsureActiveCanBus_Locked(false)) return false;
     DrainRxBuffer_Locked();
 
     PASSTHRU_MSG txMsg;
@@ -507,8 +522,11 @@ static bool SendReceiveCan_Locked(uint32_t txCanId, const uint8_t* txData, uint3
     while (std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count() < timeoutMs) {
         PASSTHRU_MSG rx[20];
         unsigned long numRx = 20;
-        if (g_vci.PassThruReadMsgs(g_vci.channelHsCan, rx, &numRx, 50) == STATUS_NOERROR && numRx > 0) {
+        long rdSt = g_vci.PassThruReadMsgs(g_vci.channelHsCan, rx, &numRx, 50);
+        numRx = NormalizeJ2534ReadCount(rdSt, numRx, 20);
+        if (numRx > 0) {
             for (unsigned long i = 0; i < numRx; i++) {
+                if ((rx[i].RxStatus & J2534_RX_TX_ECHO_MASK) != 0) continue;
                 if (rx[i].DataSize < 7) continue;
                 uint32_t rxId = ((uint32_t)rx[i].Data[0] << 24) | ((uint32_t)rx[i].Data[1] << 16) | ((uint32_t)rx[i].Data[2] << 8) | (uint32_t)rx[i].Data[3];
                 if (expectedRxPrefix != 0) {
@@ -546,15 +564,17 @@ static bool SendReceiveIsoTpOnBus_Locked(bool useMsCan, uint32_t txCanId, uint32
                                          const std::vector<uint8_t>& reqPayload,
                                          std::vector<uint8_t>& outRespPayload, int timeoutMs = 450) {
     outRespPayload.clear();
-    unsigned long chan = useMsCan ? g_vci.channelMsCan : g_vci.channelHsCan;
-    unsigned long proto = useMsCan ? g_vci.msProtocol : g_vci.hsProtocol;
-    if (!g_vci.isConnected || g_vci.isSimulator || !chan || !g_vci.PassThruWriteMsgs || !g_vci.PassThruReadMsgs) {
+    if (!g_vci.isConnected || g_vci.isSimulator || !g_vci.PassThruWriteMsgs || !g_vci.PassThruReadMsgs) {
         return false;
     }
     if (reqPayload.empty() || reqPayload.size() > 4095) return false;
     if (g_vci.readOnlySession && !IsIsoTpRequestAllowedInReadOnly(reqPayload)) {
         return false;
     }
+    if (!EnsureActiveCanBus_Locked(useMsCan)) return false;
+    unsigned long chan = useMsCan ? g_vci.channelMsCan : g_vci.channelHsCan;
+    unsigned long proto = useMsCan ? g_vci.msProtocol : g_vci.hsProtocol;
+    if (!chan) return false;
 
     DrainRxBufferOnChannel_Locked(chan);
 
@@ -595,8 +615,11 @@ static bool SendReceiveIsoTpOnBus_Locked(bool useMsCan, uint32_t txCanId, uint32
                std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - fcStart).count() < 250) {
             PASSTHRU_MSG rx[10];
             unsigned long numRx = 10;
-            if (g_vci.PassThruReadMsgs(chan, rx, &numRx, 30) == STATUS_NOERROR && numRx > 0) {
+            long rdSt = g_vci.PassThruReadMsgs(chan, rx, &numRx, 30);
+            numRx = NormalizeJ2534ReadCount(rdSt, numRx, 10);
+            if (numRx > 0) {
                 for (unsigned long i = 0; i < numRx; i++) {
+                    if ((rx[i].RxStatus & J2534_RX_TX_ECHO_MASK) != 0) continue;
                     if (rx[i].DataSize < 7) continue;
                     uint32_t rxId = ((uint32_t)rx[i].Data[0] << 24) | ((uint32_t)rx[i].Data[1] << 16) | ((uint32_t)rx[i].Data[2] << 8) | (uint32_t)rx[i].Data[3];
                     if (matchRxId(rxId) && (rx[i].Data[4] & 0xF0) == 0x30) {
@@ -646,8 +669,11 @@ static bool SendReceiveIsoTpOnBus_Locked(bool useMsCan, uint32_t txCanId, uint32
                        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - bsStart).count() < 250) {
                     PASSTHRU_MSG rx[10];
                     unsigned long numRx = 10;
-                    if (g_vci.PassThruReadMsgs(chan, rx, &numRx, 25) == STATUS_NOERROR && numRx > 0) {
+                    long rdSt = g_vci.PassThruReadMsgs(chan, rx, &numRx, 25);
+                    numRx = NormalizeJ2534ReadCount(rdSt, numRx, 10);
+                    if (numRx > 0) {
                         for (unsigned long i = 0; i < numRx; i++) {
+                            if ((rx[i].RxStatus & J2534_RX_TX_ECHO_MASK) != 0) continue;
                             if (rx[i].DataSize < 7) continue;
                             uint32_t rxId = ((uint32_t)rx[i].Data[0] << 24) | ((uint32_t)rx[i].Data[1] << 16) | ((uint32_t)rx[i].Data[2] << 8) | (uint32_t)rx[i].Data[3];
                             if (matchRxId(rxId) && (rx[i].Data[4] & 0xF0) == 0x30) {
@@ -687,8 +713,11 @@ static bool SendReceiveIsoTpOnBus_Locked(bool useMsCan, uint32_t txCanId, uint32
            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count() < timeoutMs) {
         PASSTHRU_MSG rx[20];
         unsigned long numRx = 20;
-        if (g_vci.PassThruReadMsgs(chan, rx, &numRx, 40) == STATUS_NOERROR && numRx > 0) {
+        long rdSt = g_vci.PassThruReadMsgs(chan, rx, &numRx, 40);
+        numRx = NormalizeJ2534ReadCount(rdSt, numRx, 20);
+        if (numRx > 0) {
             for (unsigned long i = 0; i < numRx; i++) {
+                if ((rx[i].RxStatus & J2534_RX_TX_ECHO_MASK) != 0) continue;
                 if (rx[i].DataSize < 6) continue;
                 unsigned long frameEnd = (rx[i].DataSize < 12UL) ? rx[i].DataSize : 12UL;
                 uint32_t rxId = ((uint32_t)rx[i].Data[0] << 24) | ((uint32_t)rx[i].Data[1] << 16) | ((uint32_t)rx[i].Data[2] << 8) | (uint32_t)rx[i].Data[3];
@@ -774,15 +803,17 @@ static bool SendReceiveD2_Locked(bool useMsCan, uint8_t ecuAddr,
                                  const std::vector<uint8_t>& serviceAndParams,
                                  std::vector<uint8_t>& outD2Payload, int timeoutMs = 260) {
     outD2Payload.clear();
-    unsigned long chan = useMsCan ? g_vci.channelMsCan : g_vci.channelHsCan;
-    unsigned long proto = useMsCan ? g_vci.msProtocol : g_vci.hsProtocol;
-    if (!g_vci.isConnected || g_vci.isSimulator || !chan || !g_vci.PassThruWriteMsgs || !g_vci.PassThruReadMsgs) {
+    if (!g_vci.isConnected || g_vci.isSimulator || !g_vci.PassThruWriteMsgs || !g_vci.PassThruReadMsgs) {
         return false;
     }
     if (serviceAndParams.empty()) return false;
     if (g_vci.readOnlySession && !IsD2RequestAllowedInReadOnly(serviceAndParams)) {
         return false;
     }
+    if (!EnsureActiveCanBus_Locked(useMsCan)) return false;
+    unsigned long chan = useMsCan ? g_vci.channelMsCan : g_vci.channelHsCan;
+    unsigned long proto = useMsCan ? g_vci.msProtocol : g_vci.hsProtocol;
+    if (!chan) return false;
 
     std::vector<uint8_t> fullReq;
     fullReq.reserve(1 + serviceAndParams.size());
@@ -834,8 +865,11 @@ static bool SendReceiveD2_Locked(bool useMsCan, uint8_t ecuAddr,
            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count() < timeoutMs) {
         PASSTHRU_MSG rx[20];
         unsigned long numRx = 20;
-        if (g_vci.PassThruReadMsgs(chan, rx, &numRx, 35) == STATUS_NOERROR && numRx > 0) {
+        long rdSt = g_vci.PassThruReadMsgs(chan, rx, &numRx, 35);
+        numRx = NormalizeJ2534ReadCount(rdSt, numRx, 20);
+        if (numRx > 0) {
             for (unsigned long i = 0; i < numRx; i++) {
+                if ((rx[i].RxStatus & J2534_RX_TX_ECHO_MASK) != 0) continue;
                 if (rx[i].DataSize < 7) continue;
                 unsigned long frameEnd = (rx[i].DataSize < 12UL) ? rx[i].DataSize : 12UL;
                 uint32_t rxId = ((uint32_t)rx[i].Data[0] << 24) | ((uint32_t)rx[i].Data[1] << 16) | ((uint32_t)rx[i].Data[2] << 8) | (uint32_t)rx[i].Data[3];
@@ -1215,16 +1249,17 @@ static std::string ReadPhysicalVin_Locked() {
     // 1b. Strictly read-only MS-CAN fallback for MY2011-2012 P1 PJB (D2 address 0x4F)
     // NOTE: Service 0xB8 is intentionally NEVER sent on PJB 0x4F (VIDA 3420 classifies 0xB8 as Write Data Block By Offset).
     if (g_vci.hasMsCan) {
+        std::string foundPjbVin;
         if (SendReceiveD2_Locked(true, 0x4F, { 0xB9, 0xFB }, resp, 260) && resp.size() >= 20 && resp[1] == 0xF9 && resp[2] == 0xFB) {
             LatchReadOnlySession_Locked("PJB_0x4F_MS_CAN");
-            std::string v = extractVin(resp, 3);
-            if (!v.empty()) return v;
+            foundPjbVin = extractVin(resp, 3);
         }
-        if (SendReceiveD2_Locked(true, 0x4F, { 0xB9, 0xF0 }, resp, 260) && resp.size() >= 11 && resp[1] == 0xF9 && resp[2] == 0xF0) {
+        if (foundPjbVin.empty() && SendReceiveD2_Locked(true, 0x4F, { 0xB9, 0xF0 }, resp, 260) && resp.size() >= 11 && resp[1] == 0xF9 && resp[2] == 0xF0) {
             LatchReadOnlySession_Locked("PJB_0x4F_MS_CAN");
-            std::string v = extractVin(resp, 3);
-            if (!v.empty()) return v;
+            foundPjbVin = extractVin(resp, 3);
         }
+        if (g_vci.msCanMuxed && g_vci.channelMsCan != 0) EnsureActiveCanBus_Locked(false);
+        if (!foundPjbVin.empty()) return foundPjbVin;
     }
     // 2. P3/UDS 0x22 F1 90 on CEM (0x726 -> 0x72E) and ECM (0x7E0 -> 0x7E8)
     if (SendReceiveIsoTp_Locked(0x726, 0x72E, { 0x22, 0xF1, 0x90 }, resp, 350) && resp.size() >= 20 && resp[0] == 0x62) {
@@ -1287,6 +1322,8 @@ struct RegistryDevice {
 };
 
 // Scan Windows Registry (HKLM WOW64_32KEY + HKCU) & local teensy_j2534.dll for J2534 Devices
+static bool IsSafeLocalJ2534DllPath(const std::string& rawPath, std::string& outFullPath, std::string& outErr);
+
 std::vector<RegistryDevice> EnumerateJ2534Devices() {
     std::vector<RegistryDevice> list;
     auto insertUnique = [&](const RegistryDevice& dev) {
@@ -1348,12 +1385,12 @@ std::vector<RegistryDevice> EnumerateJ2534Devices() {
                     dllBuf[sizeof(dllBuf) - 1] = '\0';
 
                     if (strlen(dllBuf) > 0) {
-                        DWORD attr = GetFileAttributesA(dllBuf);
-                        if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY) && !(attr & FILE_ATTRIBUTE_REPARSE_POINT)) {
+                        std::string safeFull, safeErr;
+                        if (IsSafeLocalJ2534DllPath(dllBuf, safeFull, safeErr)) {
                             RegistryDevice dev;
                             dev.name = (strlen(nameBuf) > 0) ? nameBuf : subKeyName;
                             dev.vendor = (strlen(vendorBuf) > 0) ? vendorBuf : "J2534 PassThru";
-                            dev.functionLibrary = dllBuf;
+                            dev.functionLibrary = safeFull;
                             insertUnique(dev);
                         }
                     }
@@ -1385,6 +1422,8 @@ std::vector<RegistryDevice> EnumerateJ2534Devices() {
     }
 
     scanHive(HKEY_LOCAL_MACHINE, KEY_WOW64_32KEY);
+    scanHive(HKEY_CURRENT_USER, KEY_WOW64_32KEY);
+    scanHive(HKEY_CURRENT_USER, 0);
     return list;
 }
 
@@ -1499,7 +1538,8 @@ static double ReadHardwareBatteryVoltage_Locked() {
 
 // Send one-shot Volvo D2 KeepDiagSession broadcast (0x000FFFFE: D8 00 00 00 00 00 00 00) on HS-CAN & MS-CAN
 static void SendD2KeepAliveBurst_Locked() {
-    if (!g_vci.PassThruWriteMsgs || g_vci.isSimulator || g_vci.readOnlySession) return;
+    // Normal-mode D2 KeepDiagSession wake frame (0x000FFFFE: D8 00..00) — read-safe one-shot wake.
+    if (!g_vci.PassThruWriteMsgs || g_vci.isSimulator) return;
     static const uint8_t keepPayload[8] = { 0xD8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
     if (g_vci.channelHsCan) {
         PASSTHRU_MSG m;
@@ -1520,7 +1560,10 @@ static void StartD2KeepDiagSession_Locked() {
     g_vci.keepAliveActive = false;
     g_vci.periodicHsKeepId = 0;
     g_vci.periodicMsKeepId = 0;
-    if (g_vci.readOnlySession) return;
+    if (g_vci.readOnlySession) {
+        SendD2KeepAliveBurst_Locked();
+        return;
+    }
     static const uint8_t keepPayload[8] = { 0xD8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
 
     if (g_vci.PassThruStartPeriodicMsg) {
@@ -1582,6 +1625,158 @@ static void StopP2KLineRelayOpener_Locked() {
     g_vci.p2RelayActive = false;
 }
 
+static void CloseHsCanChannel_Locked() {
+    if (g_vci.PassThruStopPeriodicMsg && g_vci.channelHsCan && g_vci.periodicHsKeepId) {
+        g_vci.PassThruStopPeriodicMsg(g_vci.channelHsCan, g_vci.periodicHsKeepId);
+        g_vci.periodicHsKeepId = 0;
+    }
+    if (g_vci.PassThruStopMsgFilter && g_vci.channelHsCan) {
+        if (g_vci.filterId29) { g_vci.PassThruStopMsgFilter(g_vci.channelHsCan, g_vci.filterId29); g_vci.filterId29 = 0; }
+        if (g_vci.filterId29Obd) { g_vci.PassThruStopMsgFilter(g_vci.channelHsCan, g_vci.filterId29Obd); g_vci.filterId29Obd = 0; }
+        if (g_vci.filterId11) { g_vci.PassThruStopMsgFilter(g_vci.channelHsCan, g_vci.filterId11); g_vci.filterId11 = 0; }
+    }
+    if (g_vci.PassThruDisconnect && g_vci.channelHsCan) {
+        g_vci.PassThruDisconnect(g_vci.channelHsCan);
+        g_vci.channelHsCan = 0;
+    }
+}
+
+static void CloseMsCanChannel_Locked() {
+    if (g_vci.PassThruStopPeriodicMsg && g_vci.channelMsCan && g_vci.periodicMsKeepId) {
+        g_vci.PassThruStopPeriodicMsg(g_vci.channelMsCan, g_vci.periodicMsKeepId);
+        g_vci.periodicMsKeepId = 0;
+    }
+    if (g_vci.PassThruStopMsgFilter && g_vci.channelMsCan) {
+        if (g_vci.filterMs29) { g_vci.PassThruStopMsgFilter(g_vci.channelMsCan, g_vci.filterMs29); g_vci.filterMs29 = 0; }
+        if (g_vci.filterMs11) { g_vci.PassThruStopMsgFilter(g_vci.channelMsCan, g_vci.filterMs11); g_vci.filterMs11 = 0; }
+    }
+    if (g_vci.PassThruDisconnect && g_vci.channelMsCan) {
+        g_vci.PassThruDisconnect(g_vci.channelMsCan);
+        g_vci.channelMsCan = 0;
+    }
+}
+
+static long OpenHsCanChannel_Locked() {
+    g_vci.hsProtocol = CAN;
+    unsigned long hsChan = 0;
+    long status = g_vci.PassThruConnect(g_vci.deviceId, CAN, CAN_ID_BOTH, 500000, &hsChan);
+    if (status != STATUS_NOERROR) status = g_vci.PassThruConnect(g_vci.deviceId, CAN, CAN_29BIT_ID, 500000, &hsChan);
+    if (status != STATUS_NOERROR) status = g_vci.PassThruConnect(g_vci.deviceId, CAN, 0, 500000, &hsChan);
+    if (status != STATUS_NOERROR || hsChan == 0) return (status != STATUS_NOERROR) ? status : -1;
+    g_vci.channelHsCan = hsChan;
+    if (g_vci.PassThruIoctl) {
+        SCONFIG loopCfg = { CFG_LOOPBACK, 0 };
+        SCONFIG_LIST loopList = { 1, &loopCfg };
+        g_vci.PassThruIoctl(g_vci.channelHsCan, SET_CONFIG, &loopList, NULL);
+    }
+    PASSTHRU_MSG mask29 = {0}, pattern29 = {0};
+    mask29.ProtocolID = CAN; mask29.TxFlags = CAN_29BIT_ID; mask29.DataSize = 4; mask29.Data[3] = 0x01;
+    pattern29.ProtocolID = CAN; pattern29.TxFlags = CAN_29BIT_ID; pattern29.DataSize = 4; pattern29.Data[3] = 0x01;
+    if (g_vci.PassThruStartMsgFilter(g_vci.channelHsCan, PASS_FILTER, &mask29, &pattern29, NULL, &g_vci.filterId29) != STATUS_NOERROR) {
+        mask29.Data[3] = 0x00; pattern29.Data[3] = 0x00;
+        g_vci.PassThruStartMsgFilter(g_vci.channelHsCan, PASS_FILTER, &mask29, &pattern29, NULL, &g_vci.filterId29);
+    }
+    PASSTHRU_MSG maskObd29 = {0}, patternObd29 = {0};
+    maskObd29.ProtocolID = CAN; maskObd29.TxFlags = CAN_29BIT_ID; maskObd29.DataSize = 4;
+    maskObd29.Data[0] = 0x1F; maskObd29.Data[1] = 0xFF;
+    patternObd29.ProtocolID = CAN; patternObd29.TxFlags = CAN_29BIT_ID; patternObd29.DataSize = 4;
+    patternObd29.Data[0] = 0x18; patternObd29.Data[1] = 0xDA;
+    g_vci.PassThruStartMsgFilter(g_vci.channelHsCan, PASS_FILTER, &maskObd29, &patternObd29, NULL, &g_vci.filterId29Obd);
+    PASSTHRU_MSG mask11 = {0}, pattern11 = {0};
+    mask11.ProtocolID = CAN; mask11.TxFlags = 0; mask11.DataSize = 4; mask11.Data[2] = 0x07;
+    pattern11.ProtocolID = CAN; pattern11.TxFlags = 0; pattern11.DataSize = 4; pattern11.Data[2] = 0x07;
+    if (g_vci.PassThruStartMsgFilter(g_vci.channelHsCan, PASS_FILTER, &mask11, &pattern11, NULL, &g_vci.filterId11) != STATUS_NOERROR) {
+        mask11.Data[2] = 0x00; pattern11.Data[2] = 0x00;
+        g_vci.PassThruStartMsgFilter(g_vci.channelHsCan, PASS_FILTER, &mask11, &pattern11, NULL, &g_vci.filterId11);
+    }
+    return STATUS_NOERROR;
+}
+
+static bool OpenMsCanChannel_Locked() {
+    unsigned long msChan = 0;
+    long msStatus = g_vci.PassThruConnect(g_vci.deviceId, CAN_PS, CAN_ID_BOTH, 125000, &msChan);
+    if (msStatus != STATUS_NOERROR) msStatus = g_vci.PassThruConnect(g_vci.deviceId, CAN_PS, CAN_29BIT_ID, 125000, &msChan);
+    if (msStatus != STATUS_NOERROR) msStatus = g_vci.PassThruConnect(g_vci.deviceId, CAN_PS, 0, 125000, &msChan);
+    if (msStatus == STATUS_NOERROR && msChan != 0) {
+        bool pinsOk = false;
+        if (g_vci.PassThruIoctl) {
+            SCONFIG pinCfg = { CFG_J1962_PINS, MS_CAN_PINS_3_11 };
+            SCONFIG_LIST pinList = { 1, &pinCfg };
+            if (g_vci.PassThruIoctl(msChan, SET_CONFIG, &pinList, NULL) == STATUS_NOERROR) {
+                pinsOk = true;
+                SCONFIG loopCfg = { CFG_LOOPBACK, 0 };
+                SCONFIG_LIST loopList = { 1, &loopCfg };
+                g_vci.PassThruIoctl(msChan, SET_CONFIG, &loopList, NULL);
+            }
+        }
+        if (pinsOk) {
+            g_vci.channelMsCan = msChan;
+            g_vci.msProtocol = CAN_PS;
+        } else if (g_vci.PassThruDisconnect) {
+            g_vci.PassThruDisconnect(msChan);
+            msChan = 0;
+        }
+    }
+    if (!g_vci.channelMsCan) {
+        msStatus = g_vci.PassThruConnect(g_vci.deviceId, CAN, CAN_29BIT_ID | PHYSICAL_CHANNEL_CAN_MS_PIN, 125000, &msChan);
+        if (msStatus == STATUS_NOERROR && msChan != 0) {
+            g_vci.channelMsCan = msChan;
+            g_vci.msProtocol = CAN;
+        }
+    }
+    if (!g_vci.channelMsCan) return false;
+    PASSTHRU_MSG m29 = {0}, p29 = {0};
+    m29.ProtocolID = g_vci.msProtocol; m29.TxFlags = CAN_29BIT_ID; m29.DataSize = 4; m29.Data[3] = 0x01;
+    p29.ProtocolID = g_vci.msProtocol; p29.TxFlags = CAN_29BIT_ID; p29.DataSize = 4; p29.Data[3] = 0x01;
+    if (g_vci.PassThruStartMsgFilter(g_vci.channelMsCan, PASS_FILTER, &m29, &p29, NULL, &g_vci.filterMs29) != STATUS_NOERROR) {
+        m29.Data[3] = 0x00; p29.Data[3] = 0x00;
+        g_vci.PassThruStartMsgFilter(g_vci.channelMsCan, PASS_FILTER, &m29, &p29, NULL, &g_vci.filterMs29);
+    }
+    PASSTHRU_MSG m11 = {0}, p11 = {0};
+    m11.ProtocolID = g_vci.msProtocol; m11.TxFlags = 0; m11.DataSize = 4; m11.Data[2] = 0x07;
+    p11.ProtocolID = g_vci.msProtocol; p11.TxFlags = 0; p11.DataSize = 4; p11.Data[2] = 0x07;
+    if (g_vci.PassThruStartMsgFilter(g_vci.channelMsCan, PASS_FILTER, &m11, &p11, NULL, &g_vci.filterMs11) != STATUS_NOERROR) {
+        m11.Data[2] = 0x00; p11.Data[2] = 0x00;
+        g_vci.PassThruStartMsgFilter(g_vci.channelMsCan, PASS_FILTER, &m11, &p11, NULL, &g_vci.filterMs11);
+    }
+    return true;
+}
+
+static bool EnsureActiveCanBus_Locked(bool wantMsCan) {
+    if (!g_vci.isConnected || g_vci.isSimulator || !g_vci.deviceId) return false;
+    if (wantMsCan) {
+        if (g_vci.channelMsCan != 0) return true;
+        if (!g_vci.hasMsCan || !g_vci.msCanMuxed) return false;
+        CloseHsCanChannel_Locked();
+        if (!OpenMsCanChannel_Locked()) {
+            OpenHsCanChannel_Locked();
+            return false;
+        }
+    } else {
+        if (g_vci.channelHsCan != 0) return true;
+        if (!g_vci.msCanMuxed) return false;
+        CloseMsCanChannel_Locked();
+        if (OpenHsCanChannel_Locked() != STATUS_NOERROR) return false;
+    }
+    static const uint8_t keepPayload[8] = { 0xD8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
+    unsigned long activeChan = wantMsCan ? g_vci.channelMsCan : g_vci.channelHsCan;
+    unsigned long activeProto = wantMsCan ? g_vci.msProtocol : g_vci.hsProtocol;
+    if (activeChan && g_vci.PassThruWriteMsgs) {
+        PASSTHRU_MSG m;
+        PackCanFrame(m, 0x000FFFFE, keepPayload, 8, activeProto);
+        unsigned long n = 1;
+        g_vci.PassThruWriteMsgs(activeChan, &m, &n, 100);
+        if (!g_vci.readOnlySession && g_vci.PassThruStartPeriodicMsg) {
+            unsigned long* pid = wantMsCan ? &g_vci.periodicMsKeepId : &g_vci.periodicHsKeepId;
+            if (g_vci.PassThruStartPeriodicMsg(activeChan, &m, pid, 4000) == STATUS_NOERROR) {
+                g_vci.keepAliveActive = true;
+            }
+        }
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(60));
+    return true;
+}
+
 static void DisconnectVci_Locked() {
     if (!g_vci.isConnected && !g_vci.hDll) return;
 
@@ -1626,6 +1821,7 @@ static void DisconnectVci_Locked() {
         g_vci.hDll = NULL;
     }
     g_vci.hasMsCan = false;
+    g_vci.msCanMuxed = false;
     g_vci.hasKLine = false;
     g_vci.keepAliveActive = false;
     g_vci.p2RelayActive = false;
@@ -1742,16 +1938,8 @@ bool ConnectVci(const std::string& targetInput, const std::string& profileHint, 
         return false;
     }
 
-    // 1. Connect HS-CAN (500 kbps, Pins 6 & 14): prefer CAN_ID_BOTH (11-bit + 29-bit), then CAN_29BIT_ID, then 11-bit
-    g_vci.hsProtocol = CAN;
-    status = g_vci.PassThruConnect(g_vci.deviceId, CAN, CAN_ID_BOTH, 500000, &g_vci.channelHsCan);
-    if (status != STATUS_NOERROR) {
-        status = g_vci.PassThruConnect(g_vci.deviceId, CAN, CAN_29BIT_ID, 500000, &g_vci.channelHsCan);
-    }
-    if (status != STATUS_NOERROR) {
-        status = g_vci.PassThruConnect(g_vci.deviceId, CAN, 0, 500000, &g_vci.channelHsCan);
-    }
-
+    // 1. Connect HS-CAN (500 kbps, Pins 6 & 14)
+    status = OpenHsCanChannel_Locked();
     if (status != STATUS_NOERROR) {
         g_vci.PassThruClose(g_vci.deviceId);
         FreeLibrary(h);
@@ -1761,96 +1949,37 @@ bool ConnectVci(const std::string& targetInput, const std::string& profileHint, 
         return false;
     }
 
-    // Apply VehCom2 HS-CAN timing settings (LOOPBACK=0, BIT_SAMPLE_POINT=80) if supported by adapter
-    if (g_vci.PassThruIoctl) {
-        SCONFIG hsCfg[2] = { { CFG_LOOPBACK, 0 }, { CFG_BIT_SAMPLE_POINT, 80 } };
-        SCONFIG_LIST hsList = { 2, hsCfg };
-        g_vci.PassThruIoctl(g_vci.channelHsCan, SET_CONFIG, &hsList, NULL);
-    }
-
-    // Install Hardware Diagnostic Filters (Matches VehCom2 J2534TesterFilter: blocks normal car telemetry noise in adapter FIFO)
-    // 1a. 29-bit Volvo D2 Filter: odd CAN IDs only (mask=0x00000001, pattern=0x00000001)
-    PASSTHRU_MSG mask29 = {0}, pattern29 = {0};
-    mask29.ProtocolID = CAN; mask29.TxFlags = CAN_29BIT_ID; mask29.DataSize = 4; mask29.Data[3] = 0x01;
-    pattern29.ProtocolID = CAN; pattern29.TxFlags = CAN_29BIT_ID; pattern29.DataSize = 4; pattern29.Data[3] = 0x01;
-    if (g_vci.PassThruStartMsgFilter(g_vci.channelHsCan, PASS_FILTER, &mask29, &pattern29, NULL, &g_vci.filterId29) != STATUS_NOERROR) {
-        mask29.Data[3] = 0x00; pattern29.Data[3] = 0x00;
-        g_vci.PassThruStartMsgFilter(g_vci.channelHsCan, PASS_FILTER, &mask29, &pattern29, NULL, &g_vci.filterId29);
-    }
-    // 1b. 29-bit OBD-II Filter: 0x18DAxxxx replies (mask=0x1FFF0000, pattern=0x18DA0000)
-    PASSTHRU_MSG maskObd29 = {0}, patternObd29 = {0};
-    maskObd29.ProtocolID = CAN; maskObd29.TxFlags = CAN_29BIT_ID; maskObd29.DataSize = 4;
-    maskObd29.Data[0] = 0x1F; maskObd29.Data[1] = 0xFF;
-    patternObd29.ProtocolID = CAN; patternObd29.TxFlags = CAN_29BIT_ID; patternObd29.DataSize = 4;
-    patternObd29.Data[0] = 0x18; patternObd29.Data[1] = 0xDA;
-    g_vci.PassThruStartMsgFilter(g_vci.channelHsCan, PASS_FILTER, &maskObd29, &patternObd29, NULL, &g_vci.filterId29Obd);
-
-    // 1c. 11-bit UDS/OBD Diagnostic Filter: 0x700-0x7FF only (mask=0x00000700, pattern=0x00000700)
-    PASSTHRU_MSG mask11 = {0}, pattern11 = {0};
-    mask11.ProtocolID = CAN; mask11.TxFlags = 0; mask11.DataSize = 4; mask11.Data[2] = 0x07;
-    pattern11.ProtocolID = CAN; pattern11.TxFlags = 0; pattern11.DataSize = 4; pattern11.Data[2] = 0x07;
-    if (g_vci.PassThruStartMsgFilter(g_vci.channelHsCan, PASS_FILTER, &mask11, &pattern11, NULL, &g_vci.filterId11) != STATUS_NOERROR) {
-        mask11.Data[2] = 0x00; pattern11.Data[2] = 0x00;
-        g_vci.PassThruStartMsgFilter(g_vci.channelHsCan, PASS_FILTER, &mask11, &pattern11, NULL, &g_vci.filterId11);
-    }
-
-    // 2. Connect MS-CAN (125 kbps, Pins 3 & 11) — Exact Volvo VehCom2 ChannelList::CreateRawCanChannel + SetMsBusPins
+    // 2. Connect MS-CAN (125 kbps, Pins 3 & 11 via J2534-2 CAN_PS or DiCE flag)
     g_vci.hasMsCan = false;
+    g_vci.msCanMuxed = false;
     g_vci.channelMsCan = 0;
-    unsigned long msChan = 0;
-    long msStatus = g_vci.PassThruConnect(g_vci.deviceId, CAN_PS, CAN_ID_BOTH, 125000, &msChan);
-    if (msStatus != STATUS_NOERROR) {
-        msStatus = g_vci.PassThruConnect(g_vci.deviceId, CAN_PS, CAN_29BIT_ID, 125000, &msChan);
-    }
-    if (msStatus != STATUS_NOERROR) {
-        msStatus = g_vci.PassThruConnect(g_vci.deviceId, CAN_PS, 0, 125000, &msChan);
-    }
-    if (msStatus == STATUS_NOERROR && msChan != 0) {
-        bool pinsOk = false;
-        if (g_vci.PassThruIoctl) {
-            SCONFIG pinCfg = { CFG_J1962_PINS, MS_CAN_PINS_3_11 }; // Pin 3 High / Pin 11 Low (0x030B)
-            SCONFIG_LIST pinList = { 1, &pinCfg };
-            if (g_vci.PassThruIoctl(msChan, SET_CONFIG, &pinList, NULL) == STATUS_NOERROR) {
-                pinsOk = true;
-                SCONFIG msTiming[2] = { { CFG_LOOPBACK, 0 }, { CFG_BIT_SAMPLE_POINT, 68 } };
-                SCONFIG_LIST msList = { 2, msTiming };
-                g_vci.PassThruIoctl(msChan, SET_CONFIG, &msList, NULL);
+    if (OpenMsCanChannel_Locked()) {
+        g_vci.hasMsCan = true;
+        g_vci.msCanMuxed = false;
+    } else {
+        // Single-controller J2534-2 fallback (e.g., MongoosePro JLR): probe pin-switched MS-CAN while HS-CAN is closed
+        CloseHsCanChannel_Locked();
+        if (OpenMsCanChannel_Locked()) {
+            CloseMsCanChannel_Locked();
+            if (OpenHsCanChannel_Locked() != STATUS_NOERROR) {
+                g_vci.PassThruClose(g_vci.deviceId);
+                FreeLibrary(h);
+                g_vci.hDll = NULL;
+                outVoltage = 0.0;
+                outMsg = "Failed to re-open HS-CAN after single-controller MS-CAN probe.";
+                return false;
             }
-        }
-        if (pinsOk) {
-            g_vci.channelMsCan = msChan;
-            g_vci.msProtocol = CAN_PS;
             g_vci.hasMsCan = true;
-        } else if (g_vci.PassThruDisconnect) {
-            g_vci.PassThruDisconnect(msChan);
-            msChan = 0;
-        }
-    }
-    // DiCE MS-CAN Fallback (PHYSICAL_CHANNEL_CAN_MS_PIN = 0x20000000)
-    if (!g_vci.hasMsCan) {
-        msStatus = g_vci.PassThruConnect(g_vci.deviceId, CAN, CAN_29BIT_ID | PHYSICAL_CHANNEL_CAN_MS_PIN, 125000, &msChan);
-        if (msStatus == STATUS_NOERROR && msChan != 0) {
-            g_vci.channelMsCan = msChan;
-            g_vci.msProtocol = CAN;
-            g_vci.hasMsCan = true;
-        }
-    }
-    if (g_vci.hasMsCan) {
-        // MS-CAN 29-bit odd D2 filter + 11-bit 0x700-0x7FF diagnostic filter
-        PASSTHRU_MSG m29 = {0}, p29 = {0};
-        m29.ProtocolID = g_vci.msProtocol; m29.TxFlags = CAN_29BIT_ID; m29.DataSize = 4; m29.Data[3] = 0x01;
-        p29.ProtocolID = g_vci.msProtocol; p29.TxFlags = CAN_29BIT_ID; p29.DataSize = 4; p29.Data[3] = 0x01;
-        if (g_vci.PassThruStartMsgFilter(g_vci.channelMsCan, PASS_FILTER, &m29, &p29, NULL, &g_vci.filterMs29) != STATUS_NOERROR) {
-            m29.Data[3] = 0x00; p29.Data[3] = 0x00;
-            g_vci.PassThruStartMsgFilter(g_vci.channelMsCan, PASS_FILTER, &m29, &p29, NULL, &g_vci.filterMs29);
-        }
-
-        PASSTHRU_MSG m11 = {0}, p11 = {0};
-        m11.ProtocolID = g_vci.msProtocol; m11.TxFlags = 0; m11.DataSize = 4; m11.Data[2] = 0x07;
-        p11.ProtocolID = g_vci.msProtocol; p11.TxFlags = 0; p11.DataSize = 4; p11.Data[2] = 0x07;
-        if (g_vci.PassThruStartMsgFilter(g_vci.channelMsCan, PASS_FILTER, &m11, &p11, NULL, &g_vci.filterMs11) != STATUS_NOERROR) {
-            m11.Data[2] = 0x00; p11.Data[2] = 0x00;
-            g_vci.PassThruStartMsgFilter(g_vci.channelMsCan, PASS_FILTER, &m11, &p11, NULL, &g_vci.filterMs11);
+            g_vci.msCanMuxed = true;
+        } else {
+            if (OpenHsCanChannel_Locked() != STATUS_NOERROR) {
+                g_vci.PassThruClose(g_vci.deviceId);
+                FreeLibrary(h);
+                g_vci.hDll = NULL;
+                outVoltage = 0.0;
+                outMsg = "Failed to re-open HS-CAN after MS-CAN probe.";
+                return false;
+            }
         }
     }
 
@@ -1968,13 +2097,10 @@ std::string LoadHtmlFile() {
     if (html.empty()) {
         return "<html><body><h2>Volvo PassThru CEM v2.30.03</h2><p>Place <code>index.html</code> next to <code>volvo_diag_server.exe</code>.</p><p>by <a href=\"https://kaanyildirim.com/\">Kaan Yıldırım</a> · <a href=\"https://github.com/AyemKaan/volvo-passthru-cem\">https://github.com/AyemKaan/volvo-passthru-cem</a> (GNU GPL-3.0)</p></body></html>";
     }
-    const std::string tokenPlaceholder = "__VOLVO_CSRF_TOKEN__";
-    size_t tp = html.find(tokenPlaceholder);
+    const std::string metaAttrPlaceholder = "content=\"__VOLVO_CSRF_TOKEN__\"";
+    size_t tp = html.find(metaAttrPlaceholder);
     if (tp != std::string::npos) {
-        while (tp != std::string::npos) {
-            html.replace(tp, tokenPlaceholder.size(), g_httpCsrfToken);
-            tp = html.find(tokenPlaceholder, tp + g_httpCsrfToken.size());
-        }
+        html.replace(tp, metaAttrPlaceholder.size(), "content=\"" + g_httpCsrfToken + "\"");
     } else if (!g_httpCsrfToken.empty()) {
         size_t headPos = html.find("<head>");
         if (headPos != std::string::npos) {
@@ -3327,9 +3453,10 @@ static bool WaitPblSblFrameOnChan_Locked(unsigned long chan, PredFn pred, uint8_
         PASSTHRU_MSG rx[32];
         unsigned long numRx = 32;
         long st = g_vci.PassThruReadMsgs(chan, rx, &numRx, 35);
-        if ((st == STATUS_NOERROR || st == 0x09) && numRx > 0) {
+        numRx = NormalizeJ2534ReadCount(st, numRx, 32);
+        if (numRx > 0) {
             for (unsigned long i = 0; i < numRx; i++) {
-                if ((rx[i].RxStatus & 0x01UL) != 0) continue; // ignore TX echoes
+                if ((rx[i].RxStatus & J2534_RX_TX_ECHO_MASK) != 0) continue; // ignore TX echoes
                 if (rx[i].DataSize != 12) continue;
                 uint32_t rxId = ((uint32_t)rx[i].Data[0] << 24) | ((uint32_t)rx[i].Data[1] << 16) |
                                 ((uint32_t)rx[i].Data[2] << 8) | (uint32_t)rx[i].Data[3];
@@ -3491,7 +3618,9 @@ static bool ExecuteP1Sector0CarConfigWrite_Locked(const std::vector<uint8_t>& pi
         PASSTHRU_MSG rx[32];
         unsigned long n = 32;
         bool gotOtherTraffic = false;
-        if (g_vci.PassThruReadMsgs(g_vci.channelHsCan, rx, &n, 20) == STATUS_NOERROR && n > 0) {
+        long st = g_vci.PassThruReadMsgs(g_vci.channelHsCan, rx, &n, 20);
+        n = NormalizeJ2534ReadCount(st, n, 32);
+        if (n > 0) {
             for (unsigned long i = 0; i < n; i++) {
                 if ((rx[i].RxStatus & 0x01UL) == 0) {
                     gotOtherTraffic = true;
@@ -3642,7 +3771,8 @@ static bool ExecuteP1Sector0CarConfigWrite_Locked(const std::vector<uint8_t>& pi
                 PASSTHRU_MSG rx[32];
                 unsigned long numRx = 32;
                 long st = g_vci.PassThruReadMsgs(g_vci.channelHsCan, rx, &numRx, 35);
-                if ((st == STATUS_NOERROR || st == 0x09) && numRx > 0) {
+                numRx = NormalizeJ2534ReadCount(st, numRx, 32);
+                if (numRx > 0) {
                     for (unsigned long i = 0; i < numRx; i++) {
                         if ((rx[i].RxStatus & 0x01UL) != 0 || rx[i].DataSize != 12) continue;
                         uint32_t rxId = ((uint32_t)rx[i].Data[0] << 24) | ((uint32_t)rx[i].Data[1] << 16) |
@@ -6767,7 +6897,8 @@ static bool SblReadChunk_Locked(unsigned long chan, unsigned long proto, uint8_t
             PASSTHRU_MSG rx[32];
             unsigned long numRx = 32;
             long st = g_vci.PassThruReadMsgs(chan, rx, &numRx, 35);
-            if ((st == STATUS_NOERROR || st == 0x09) && numRx > 0) {
+            numRx = NormalizeJ2534ReadCount(st, numRx, 32);
+            if (numRx > 0) {
                 for (unsigned long i = 0; i < numRx; i++) {
                     if ((rx[i].RxStatus & 0x01UL) != 0 || rx[i].DataSize != 12) continue;
                     uint32_t rxId = ((uint32_t)rx[i].Data[0] << 24) | ((uint32_t)rx[i].Data[1] << 16) |
@@ -6865,7 +6996,9 @@ static bool EnterDualCanProgMode_Locked(unsigned long targetChan,
         PASSTHRU_MSG rx[32];
         unsigned long n = 32;
         bool gotOtherTraffic = false;
-        if (g_vci.PassThruReadMsgs(targetChan, rx, &n, 20) == STATUS_NOERROR && n > 0) {
+        long st = g_vci.PassThruReadMsgs(targetChan, rx, &n, 20);
+        n = NormalizeJ2534ReadCount(st, n, 32);
+        if (n > 0) {
             for (unsigned long i = 0; i < n; i++) {
                 if ((rx[i].RxStatus & 0x01UL) == 0) {
                     gotOtherTraffic = true;
@@ -7401,7 +7534,8 @@ static bool EcmSblReadLinear_Locked(unsigned long chan,
                 PASSTHRU_MSG rx[64];
                 unsigned long numRx = 64;
                 long st = g_vci.PassThruReadMsgs(chan, rx, &numRx, 30);
-                if ((st == STATUS_NOERROR || st == 0x09) && numRx > 0) {
+                numRx = NormalizeJ2534ReadCount(st, numRx, 64);
+                if (numRx > 0) {
                     for (unsigned long i = 0; i < numRx; i++) {
                         if ((rx[i].RxStatus & 0x01UL) != 0 || rx[i].DataSize != 12) continue;
                         uint32_t rxId = ((uint32_t)rx[i].Data[0] << 24) | ((uint32_t)rx[i].Data[1] << 16) |
@@ -8212,7 +8346,7 @@ static bool SblExecuteWrite_Locked(const SblEcuTargetSpec& spec,
         outErr = "Araç veya J2534 donanımı bağlı değil.";
         return false;
     }
-    if (spec.useMsCan && (!g_vci.hasMsCan || !g_vci.channelMsCan)) {
+    if (spec.useMsCan && (!g_vci.hasMsCan || g_vci.msCanMuxed || !g_vci.channelMsCan)) {
         outErr = "MS-CAN (125 kbps, Pin 3/11) kanalı bu adaptörde aktif değil.";
         return false;
     }
@@ -10036,8 +10170,16 @@ static int RunOfflineSelfTests() {
         }
         bool authUtilOk = tokHex && ConstantTimeEquals(tok, tok) && !ConstantTimeEquals(tok, tok.substr(0, 63));
 
-        chk(jsonOk && bcdSafe && dllSafe && dosSafe && hwAllowOk && vecFfRejected && vec00Rejected && authUtilOk,
-            "v2.30.03 security & anti-brick checks (JSON lexer, BCD OOB, DLL/DOS guards, allowWrite, reset vector, CSRF)");
+        // 11h. J2534-1 partial-batch ERR_TIMEOUT / ERR_BUFFER_OVERFLOW frame preservation
+        bool j2534ReadOk = (NormalizeJ2534ReadCount(STATUS_NOERROR, 3, 20) == 3) &&
+                           (NormalizeJ2534ReadCount(ERR_TIMEOUT, 3, 20) == 3) &&
+                           (NormalizeJ2534ReadCount(ERR_BUFFER_OVERFLOW, 25, 20) == 20) &&
+                           (NormalizeJ2534ReadCount(ERR_TIMEOUT, 0, 20) == 0) &&
+                           (NormalizeJ2534ReadCount(ERR_BUFFER_EMPTY, 3, 20) == 0) &&
+                           (NormalizeJ2534ReadCount(0x08, 20, 20) == 0);
+
+        chk(jsonOk && bcdSafe && dllSafe && dosSafe && hwAllowOk && vecFfRejected && vec00Rejected && authUtilOk && j2534ReadOk,
+            "v2.30.03 security & anti-brick checks (JSON lexer, BCD OOB, DLL/DOS guards, allowWrite, reset vector, CSRF, J2534 read)");
     }
 
 
@@ -10729,6 +10871,7 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
                         }
                     }
                 }
+                if (g_vci.msCanMuxed && g_vci.channelMsCan != 0) EnsureActiveCanBus_Locked(false);
             }
         }
 
@@ -11814,7 +11957,10 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
                 std::lock_guard<std::mutex> lock(g_vciMutex);
                 hasHardware = (g_vci.isConnected && !g_vci.isSimulator && g_vci.channelHsCan);
                 if (hasHardware) {
+                    SendD2KeepAliveBurst_Locked();
+                    std::this_thread::sleep_for(std::chrono::milliseconds(60));
                     anyResponded = queryOneIdent_Locked(*foundTarget, partNumber, hwVer, swVer, serial, 240);
+                    if (g_vci.msCanMuxed && g_vci.channelMsCan != 0) EnsureActiveCanBus_Locked(false);
                 }
             }
             if (!hasHardware) {
@@ -11840,16 +11986,91 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
                 std::lock_guard<std::mutex> lock(g_vciMutex);
                 hasHardware = (g_vci.isConnected && !g_vci.isSimulator && g_vci.channelHsCan);
                 if (hasHardware) {
-                    for (const auto& t : allTargets) {
-                        std::string pn, hw, sw, ser;
-                        if (queryOneIdent_Locked(t, pn, hw, sw, ser, 260)) {
-                            std::ostringstream ms;
-                            ms << "{\"module\":\"" << t.name
-                               << "\",\"partNumber\":\"" << EscapeJson(pn.empty() ? "N/A" : pn)
-                               << "\",\"hw\":\"" << EscapeJson(hw.empty() ? "N/A" : hw)
-                               << "\",\"sw\":\"" << EscapeJson(sw.empty() ? "N/A" : sw)
-                               << "\",\"serial\":\"" << EscapeJson(ser.empty() ? "N/A" : ser) << "\"}";
-                            modJsons.push_back(ms.str());
+                    SendD2KeepAliveBurst_Locked();
+                    std::this_thread::sleep_for(std::chrono::milliseconds(60));
+                    auto appendMod = [&](const IdentTarget& t, const std::string& pn, const std::string& hw, const std::string& sw, const std::string& ser) {
+                        std::ostringstream ms;
+                        ms << "{\"module\":\"" << t.name
+                           << "\",\"partNumber\":\"" << EscapeJson(pn.empty() ? "N/A" : pn)
+                           << "\",\"hw\":\"" << EscapeJson(hw.empty() ? "N/A" : hw)
+                           << "\",\"sw\":\"" << EscapeJson(sw.empty() ? "N/A" : sw)
+                           << "\",\"serial\":\"" << EscapeJson(ser.empty() ? "N/A" : ser) << "\"}";
+                        modJsons.push_back(ms.str());
+                    };
+                    if (!g_vci.msCanMuxed) {
+                        for (const auto& t : allTargets) {
+                            std::string pn, hw, sw, ser;
+                            if (queryOneIdent_Locked(t, pn, hw, sw, ser, 260)) appendMod(t, pn, hw, sw, ser);
+                        }
+                    } else {
+                        // Single-controller muxed adapter (e.g., MongoosePro JLR): switch HS -> MS -> HS only once
+                        std::set<std::string> foundNames;
+                        for (const auto& t : allTargets) {
+                            if (t.d2MsCan) continue;
+                            std::string pn, hw, sw, ser;
+                            bool ok = false;
+                            if (!t.udsMsCan) {
+                                std::vector<uint8_t> rx;
+                                if (SendReceiveIsoTpOnBus_Locked(false, t.udsTx, t.udsRx, { 0x22, 0xF1, 0x87 }, rx, 200) && rx.size() > 3 && rx[0] == 0x62) {
+                                    pn = formatIdentBytes(rx, 3); ok = true;
+                                }
+                            }
+                            if (!ok) {
+                                const uint8_t nodes[2] = { t.d2Node1, t.d2Node2 };
+                                for (int n = 0; n < 2 && !ok; n++) {
+                                    if (nodes[n] == 0) continue;
+                                    std::vector<uint8_t> f0;
+                                    if (SendReceiveD2_Locked(false, nodes[n], { 0xB9, 0xF0 }, f0, 220) && f0.size() >= 11 && f0[1] == 0xF9) {
+                                        pn = DecodeVolvoBcdPartNumber(f0, 3, 5, 8, 3);
+                                        if (pn.empty()) pn = formatIdentBytes(f0, 3);
+                                        std::string diagNo = (f0.size() >= 18) ? DecodeVolvoBcdPartNumber(f0, 11, 4, 15, 3) : "";
+                                        std::vector<uint8_t> f5; std::string swParts;
+                                        if (SendReceiveD2_Locked(false, nodes[n], { 0xB9, 0xF5 }, f5, 220) && f5.size() >= 11 && f5[1] == 0xF9) {
+                                            for (size_t off = 3; off + 8 <= f5.size(); off += 12) {
+                                                std::string si = DecodeVolvoBcdPartNumber(f5, off, 5, off + 5, 3);
+                                                if (!si.empty()) { if (!swParts.empty()) swParts += ", "; swParts += si; }
+                                            }
+                                        }
+                                        sw = (!diagNo.empty() && !swParts.empty()) ? (diagNo + " | SW: " + swParts) : (diagNo.empty() ? swParts : diagNo);
+                                        char nh[8]; sprintf(nh, "%02X", nodes[n]);
+                                        hw = std::string("D2 Node 0x") + nh + " (HS-CAN)";
+                                        ok = true;
+                                    }
+                                }
+                            }
+                            if (ok) { foundNames.insert(t.name); appendMod(t, pn, hw, sw, ser); }
+                        }
+                        if (EnsureActiveCanBus_Locked(true)) {
+                            for (const auto& t : allTargets) {
+                                if (foundNames.count(t.name)) continue;
+                                std::string pn, hw, sw, ser;
+                                if (strcmp(t.name, "CEM") == 0) {
+                                    std::vector<uint8_t> f0;
+                                    if (SendReceiveD2_Locked(true, 0x4F, { 0xB9, 0xF0 }, f0, 260) && f0.size() >= 11 && f0[1] == 0xF9) {
+                                        LatchReadOnlySession_Locked("PJB_0x4F_MS_CAN");
+                                        pn = DecodeVolvoBcdPartNumber(f0, 3, 5, 8, 3);
+                                        if (pn.empty()) pn = formatIdentBytes(f0, 3);
+                                        std::string diagNo = (f0.size() >= 18) ? DecodeVolvoBcdPartNumber(f0, 11, 4, 15, 3) : "";
+                                        std::vector<uint8_t> f5; std::string swParts;
+                                        if (SendReceiveD2_Locked(true, 0x4F, { 0xB9, 0xF5 }, f5, 260) && f5.size() >= 11 && f5[1] == 0xF9) {
+                                            for (size_t off = 3; off + 8 <= f5.size(); off += 12) {
+                                                std::string si = DecodeVolvoBcdPartNumber(f5, off, 5, off + 5, 3);
+                                                if (!si.empty()) { if (!swParts.empty()) swParts += ", "; swParts += si; }
+                                            }
+                                        }
+                                        sw = (!diagNo.empty() && !swParts.empty()) ? (diagNo + " | SW: " + swParts) : (diagNo.empty() ? swParts : diagNo);
+                                        hw = "D2 Node 0x4F (MS-CAN · PJB Read-Only)";
+                                        foundNames.insert(t.name); appendMod(t, pn, hw, sw, ser);
+                                    }
+                                    continue;
+                                }
+                                if (!t.d2MsCan) continue;
+                                IdentTarget msOnly = t; msOnly.udsMsCan = true;
+                                if (queryOneIdent_Locked(msOnly, pn, hw, sw, ser, 260)) {
+                                    foundNames.insert(t.name); appendMod(t, pn, hw, sw, ser);
+                                }
+                            }
+                            EnsureActiveCanBus_Locked(false);
                         }
                     }
                 }
@@ -11941,7 +12162,9 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
                         while (std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count() < 350) {
                             PASSTHRU_MSG rx[10];
                             unsigned long numRx = 10;
-                            if (g_vci.PassThruReadMsgs(g_vci.channelKLine, rx, &numRx, 50) == STATUS_NOERROR && numRx > 0) {
+                            long rdSt = g_vci.PassThruReadMsgs(g_vci.channelKLine, rx, &numRx, 50);
+                            numRx = NormalizeJ2534ReadCount(rdSt, numRx, 10);
+                            if (numRx > 0) {
                                 for (unsigned long r = 0; r < numRx; r++) {
                                     if (rx[r].DataSize == 0) continue;
                                     std::ostringstream oss;
@@ -11958,22 +12181,28 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
                         }
                     }
                 } else {
-                    unsigned long chan = isMs ? g_vci.channelMsCan : g_vci.channelHsCan;
-                    unsigned long proto = isMs ? g_vci.msProtocol : g_vci.hsProtocol;
-                    DrainRxBufferOnChannel_Locked(chan);
+                    if (!EnsureActiveCanBus_Locked(isMs)) {
+                        if (g_vci.msCanMuxed && g_vci.channelMsCan != 0) EnsureActiveCanBus_Locked(false);
+                    } else {
+                        unsigned long chan = isMs ? g_vci.channelMsCan : g_vci.channelHsCan;
+                        unsigned long proto = isMs ? g_vci.msProtocol : g_vci.hsProtocol;
+                        DrainRxBufferOnChannel_Locked(chan);
 
-                    PASSTHRU_MSG tx;
-                    PackCanFrame(tx, targetId, txBytes.data(), txBytes.size(), proto);
+                        PASSTHRU_MSG tx;
+                        PackCanFrame(tx, targetId, txBytes.data(), txBytes.size(), proto);
 
-                    unsigned long sent = 1;
-                    if (g_vci.PassThruWriteMsgs(chan, &tx, &sent, 200) == STATUS_NOERROR) {
-                        auto start = std::chrono::steady_clock::now();
-                        while (std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count() < 300) {
-                            PASSTHRU_MSG rx[20];
-                            unsigned long numRx = 20;
-                            if (g_vci.PassThruReadMsgs(chan, rx, &numRx, 50) == STATUS_NOERROR && numRx > 0) {
-                                for (unsigned long r = 0; r < numRx; r++) {
-                                    if (rx[r].DataSize < 5) continue;
+                        unsigned long sent = 1;
+                        if (g_vci.PassThruWriteMsgs(chan, &tx, &sent, 200) == STATUS_NOERROR) {
+                            auto start = std::chrono::steady_clock::now();
+                            while (std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count() < 300) {
+                                PASSTHRU_MSG rx[20];
+                                unsigned long numRx = 20;
+                                long rdSt = g_vci.PassThruReadMsgs(chan, rx, &numRx, 50);
+                                numRx = NormalizeJ2534ReadCount(rdSt, numRx, 20);
+                                if (numRx > 0) {
+                                    for (unsigned long r = 0; r < numRx; r++) {
+                                        if ((rx[r].RxStatus & J2534_RX_TX_ECHO_MASK) != 0) continue;
+                                        if (rx[r].DataSize < 5) continue;
                                     uint32_t rxId = ((uint32_t)rx[r].Data[0] << 24) | ((uint32_t)rx[r].Data[1] << 16) | ((uint32_t)rx[r].Data[2] << 8) | (uint32_t)rx[r].Data[3];
                                     if (targetId == 0x000FFFFE && (rxId & 1U) == 0) continue;
                                     if (rxId == targetId) continue;
@@ -11989,6 +12218,8 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
                                 if (!replyHex.empty()) break;
                             }
                         }
+                        }
+                        if (g_vci.msCanMuxed && g_vci.channelMsCan != 0) EnsureActiveCanBus_Locked(false);
                     }
                 }
             }
@@ -12097,6 +12328,7 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
                         ccProtocol = "UDS 0x22 F1 A0 (CEM 0x726)";
                     }
                 }
+                if (g_vci.msCanMuxed && g_vci.channelMsCan != 0) EnsureActiveCanBus_Locked(false);
             }
         }
 
@@ -12632,7 +12864,7 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
                 if (!g_vci.isConnected || g_vci.isSimulator || !g_vci.channelHsCan) {
                     jsonResp = "{\"success\":false,\"error\":\"Araç veya J2534 donanımı bağlı değil. Lütfen önce bağlanın.\"}";
                     preOk = false;
-                } else if (spec.useMsCan && (!g_vci.hasMsCan || !g_vci.channelMsCan)) {
+                } else if (spec.useMsCan && (!g_vci.hasMsCan || g_vci.msCanMuxed || !g_vci.channelMsCan)) {
                     jsonResp = "{\"success\":false,\"error\":\"MS-CAN (125 kbps, Pin 3/11) kanalı bu adaptörde aktif değil.\"}";
                     preOk = false;
                 } else if (spec.needsPin && pinBytes.size() != 6) {
@@ -12671,7 +12903,7 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
                 if (!g_vci.isConnected || g_vci.isSimulator || !g_vci.channelHsCan) {
                     jsonResp = "{\"success\":false,\"error\":\"Araç veya J2534 donanımı bağlı değil. Lütfen önce bağlanın.\"}";
                     preOk = false;
-                } else if (spec.useMsCan && (!g_vci.hasMsCan || !g_vci.channelMsCan)) {
+                } else if (spec.useMsCan && (!g_vci.hasMsCan || g_vci.msCanMuxed || !g_vci.channelMsCan)) {
                     jsonResp = "{\"success\":false,\"error\":\"MS-CAN (125 kbps, Pin 3/11) kanalı bu adaptörde aktif değil.\"}";
                     preOk = false;
                 } else if (spec.needsPin && pinBytes.size() != 6) {
@@ -12730,7 +12962,7 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
                     if (!g_vci.isConnected || g_vci.isSimulator || !g_vci.channelHsCan) {
                         jsonResp = "{\"success\":false,\"error\":\"Araç veya J2534 donanımı bağlı değil.\"}";
                         preOk = false;
-                    } else if (spec.useMsCan && (!g_vci.hasMsCan || !g_vci.channelMsCan)) {
+                    } else if (spec.useMsCan && (!g_vci.hasMsCan || g_vci.msCanMuxed || !g_vci.channelMsCan)) {
                         jsonResp = "{\"success\":false,\"error\":\"MS-CAN (125 kbps, Pin 3/11) kanalı bu adaptörde aktif değil.\"}";
                         preOk = false;
                     } else if (spec.needsPin && pinBytes.size() != 6) {

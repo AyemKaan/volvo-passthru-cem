@@ -3608,8 +3608,8 @@ function escapeHtml(s) {
 
 function getCsrfToken() {
   const m = document.querySelector('meta[name="volvo-csrf-token"]');
-  const v = m ? (m.getAttribute('content') || '') : '';
-  return (v && v !== '__VOLVO_CSRF_TOKEN__') ? v : '';
+  const v = m ? (m.getAttribute('content') || '').trim() : '';
+  return /^[0-9A-Fa-f]{64}$/.test(v) ? v : '';
 }
 
 function isReadOnlyActive() {
@@ -3898,13 +3898,13 @@ async function refreshDevices() {
   sel.innerHTML = '';
   if (res && res.devices && res.devices.length > 0) {
     let preferredIndex = 0;
+    const hasTeensy = res.devices.some(d => (d.name || '').includes('Teensy') || (d.id || '').includes('teensy_j2534'));
     res.devices.forEach((d, idx) => {
       const opt = document.createElement('option');
       opt.value = d.id || d.name;
       opt.textContent = `${d.name} (${d.vendor || 'PassThru'})`;
       sel.appendChild(opt);
-      // MongoosePro JLR öncelikli olarak seçilsin
-      if (d.name.includes('Mongoose') || d.id.includes('monpj432')) {
+      if (!hasTeensy && (d.name.includes('Mongoose') || d.id.includes('monpj432'))) {
         preferredIndex = idx;
       }
     });
