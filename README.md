@@ -124,8 +124,8 @@ flowchart TD
 >   - **CEM / CEML:** Delphi `PJB_A` **`31254749`** — dual **`MC9S12XDT256`** (`256 KB` Flash + `4 KB` EEPROM, `PartID 0xC001`) using **`CEM 0x50` (`HS-CAN 500k`)** and **`CEML 0x40` (`MS-CAN 125k`)**.
 >   - **DIM:** **`31296236`** (`MC9S12HZ256`, `256 KB` Flash + `2 KB` EEPROM, `MS-CAN 125k`, `0x51`).
 >   - **ECM:** Bosch `EDC16C34` (**`31211076`**, `MPC562`, `2.0 MB` Flash, `HS-CAN 500k`, `0x11 / 0x7A`).
-> - **NOT Yet Live-Verified / Currently Unsupported for Live Read/Write:**
->   - **Later MY2011–2012 P1 `PJB` / `CEM` variants (`31327215`, VIDA variant `3420`, `MC9S12XDT384` `384 KB` Flash, `MS-CAN 125k` D2 address `0x4F` — e.g., `2012 V50 D3 / D2`):** Not yet live-read or tested with this suite. On these units, `HS-CAN 0x50` queries can time out because `CarConfig` (`D2 B9 FC`) is exposed on `MS-CAN 0x4F`. Although `000031327215` (`MC9S12XDT384`, `PartID 0xC411`) appears in `LookupSblHwProfile` from hardware reference data, its PBL/SBL bootloader compatibility, PIN handshake, and `384 KB` Flash/CarConfig/checksum offsets are **unverified** — do **not** attempt live CarConfig or Flash writes on `31327215` / `0x4F` modules.
+> - **Experimental Read-Only Fallback / Strictly Write-Locked Hardware (`MY2011–2012 PJB 0x4F / 31327215`):**
+>   - **Later MY2011–2012 P1 `PJB` / `CEM` variants (`31327215`, VIDA variant `3420`, `MC9S12XDT384` `384 KB` Flash, `MS-CAN 125k` D2 address `0x4F` — e.g., `2012 V50 D3 / D2`):** An **experimental read-only `MS-CAN 0x4F` fallback** (`D2 B9 FC` `CarConfig`, `B9 F0`/`F5` identification, read-only DTC probe, and offline Dry-Run preview) is now included in the source tree for community testing, while **all live write, DTC clear, and RAM-SBL operations remain strictly locked (`READ_ONLY_VARIANT_LOCK`)**. On these units, `HS-CAN 0x50` queries can time out because `CarConfig` (`D2 B9 FC`) is exposed on `MS-CAN 0x4F`. Although `000031327215` (`MC9S12XDT384`, `PartID 0xC411`) appears in `LookupSblHwProfile` from hardware reference data, its PBL/SBL bootloader compatibility, PIN handshake, and `384 KB` Flash/CarConfig/checksum offsets are **unverified** — do **not** attempt live CarConfig or Flash writes on `31327215` / `0x4F` modules.
 >   - **Other unverified units:** `31296881`, early MY2004–2007 P1 CEMs, and physical Volvo `P2` / `P3` vehicles remain untested on live hardware.
 
 ### Vehicle Platform Support (`DecodeVolvoVinInfo`)
@@ -148,7 +148,7 @@ flowchart TD
 
 ### Scope & BETA Boundaries
 - **Verified Live Hardware Interfaces:** **[Teensy 4.0 Dual-CAN J2534](https://github.com/AyemKaan/teensy4-dual-can-j2534)** *(author's custom hardware — 100% live-verified across simultaneous HS-CAN 500k + MS-CAN 125k Pins 3/11, all 16 modules, and `CEM`/`CEML`/`DIM`/`ECM` read/write operations)* and **DrewTech MongoosePro JLR** (HS-CAN 500k). Registry enumeration also supports MongoosePro Volvo, Volvo DiCE, Scanmatik 2 Pro, Tactrix OpenPort 2.0, CarDAQ-Plus, and VCX SE drivers.
-- **Unverified / Safety-Locked Scope:** Later **`MY2011–2012 P1 PJB 0x4F / 31327215 (MC9S12XDT384)`** units (plus `31296881` and early `MY2004–2007` P1 CEMs), physical `P2`/`P3` vehicles, UDS service routines/actuators/IMA/VIN writes, and live `DIM` EEPROM odometer writes remain untested on hardware, unsupported for live read/write, or safety-gated. Key/transponder programming and immobilizer synchronization are intentionally excluded.
+- **Unverified / Safety-Locked Scope:** Later **`MY2011–2012 P1 PJB 0x4F / 31327215 (MC9S12XDT384)`** units (experimental read-only `MS-CAN 0x4F` fallback only; **all live writes/clears/SBL locked with `READ_ONLY_VARIANT_LOCK`**), `31296881` and early `MY2004–2007` P1 CEMs, physical `P2`/`P3` vehicles, UDS service routines/actuators/IMA/VIN writes, and live `DIM` EEPROM odometer writes remain untested on hardware or safety-gated. Key/transponder programming and immobilizer synchronization are intentionally excluded.
 
 ---
 

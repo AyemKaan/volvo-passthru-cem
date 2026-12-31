@@ -3168,6 +3168,7 @@ let p1MapRows = [];
 let p1BaselineBytes = [];
 let p1DraftBytes = [];
 let p1BaselineChecksumValid = false;
+let p1LiveReadOnly = false;
 let p1SourceLabel = 'Bekleniyor';
 
 function updateP1ExternalToolbar() {
@@ -4336,7 +4337,8 @@ function applyP1CodingPayloadToUi(res) {
     p1BaselineBytes = p1MapRows.map(r => r.val & 0xFF);
     p1DraftBytes = p1BaselineBytes.slice();
     p1BaselineChecksumValid = !!res.checksumValid;
-    if (res.source === 'cem_ecu') p1SourceLabel = 'Canlı CEM 0x50';
+    p1LiveReadOnly = !!(res.source === 'cem_ecu' && res.readOnly);
+    if (res.source === 'cem_ecu') p1SourceLabel = p1LiveReadOnly ? 'Canlı PJB 0x4F (MS-CAN · Salt-Okunur)' : 'Canlı CEM 0x50';
     else if (res.source === 'external_file') p1SourceLabel = `Dış Dosya (${res.fileName || res.backupPath || 'CEM'} · ${res.format || ''} ${res.addressing || ''})`;
     else p1SourceLabel = 'Yerel Doğrulanmış Flash Yedeği';
     renderP1RawTable();
@@ -4349,16 +4351,24 @@ function applyP1CodingPayloadToUi(res) {
     const hwBadge = $('cemHardwareBadge');
     if (hwBadge) {
       if (res.source === 'cem_ecu') {
-        hwBadge.textContent = `CEM Bağlı · ${bytes}B · $C101=${csum}`;
+        hwBadge.textContent = p1LiveReadOnly ? `PJB 0x4F (Salt-Okunur) · ${bytes}B · $C101=${csum}` : `CEM Bağlı · ${bytes}B · $C101=${csum}`;
       } else if (res.source === 'external_file') {
         hwBadge.textContent = `Dış CEM · ${res.imageKind || bytes + 'B'} · $C101=${csum}`;
       } else {
         hwBadge.textContent = `Yerel Yedek · ${bytes}B · $C101=${csum}`;
       }
-      hwBadge.style.color = '#166534';
-      hwBadge.style.background = '#dcfce7';
+      if (p1LiveReadOnly) {
+        hwBadge.style.color = '#92400e';
+        hwBadge.style.background = '#fef3c7';
+      } else {
+        hwBadge.style.color = '#166534';
+        hwBadge.style.background = '#dcfce7';
+      }
     }
     logTo('codingLog', `✅ ${proto} | ${bytes} bayt okundu | Checksum: ${csum} (${res.checksumValid ? 'GEÇERLİ' : 'KONTROL EDİN'})`);
+    if (p1LiveReadOnly) {
+      logTo('codingLog', '⚠️ PJB 0x4F (MS-CAN) salt-okunur modda yüklendi. Dry-Run önizleme serbesttir; canlı yazma bu varyantta kilitlidir.');
+    }
     if (res.backupPath) logTo('codingLog', `Kaynak dosya: ${res.backupPath}`);
     if (res.sha256) logTo('codingLog', `SHA-256: ${res.sha256}`);
     logTo('codingLog', `RAW HEX: ${res.rawConfigHex || ''}`);
@@ -4669,6 +4679,12 @@ async function executeAtomicP1BatchWrite(updates) {
     alert('Değiştirilmiş P1 CarConfig baytı bulunamadı.');
     return;
   }
+  if (p1LiveReadOnly) {
+    const lockMsg = 'READ_ONLY_VARIANT_LOCK: MY2011-2012 PJB 0x4F (MS-CAN) varyantında canlı yazma güvenlik gereği kilitlidir. Yalnızca salt-okunur okuma ve Dry-Run önizleme desteklenir.';
+    alert(lockMsg);
+    logTo('codingLog', `❌ ${lockMsg}`);
+    return;
+  }
   const pin = getCemPin();
   if (!pin) {
     const pinErr = 'HATA: CEM PIN kodu girilmedi. Güvenlik erişimi (0xBE) olmadan P1 yazımı yapılamaz.';
@@ -4686,6 +4702,12 @@ async function executeAtomicP1BatchWrite(updates) {
     const err = (dryRes && dryRes.error) ? dryRes.error : 'Ön doğrulama başarısız.';
     alert(err);
     logTo('codingLog', `❌ HATA: ${err}`);
+    return;
+  }
+  if (dryRes.readOnly) {
+    const lockMsg = 'READ_ONLY_VARIANT_LOCK: MY2011-2012 PJB 0x4F (MS-CAN) varyantında canlı yazma güvenlik gereği kilitlidir. Yalnızca salt-okunur okuma ve Dry-Run önizleme desteklenir.';
+    alert(lockMsg);
+    logTo('codingLog', `❌ ${lockMsg}`);
     return;
   }
 

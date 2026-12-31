@@ -835,6 +835,29 @@ static void DecodeVolvoVinInfo(const std::string& vin, std::string& model, std::
     }
 }
 
+static std::string DecodeVolvoBcdPartNumber(const std::vector<uint8_t>& buf, size_t bcdOff, size_t bcdLen, size_t asciiOff, size_t asciiLen) {
+    if (buf.size() < asciiOff + asciiLen || bcdLen == 0) return "";
+    bool allZero = true;
+    std::string numStr;
+    for (size_t i = 0; i < bcdLen; i++) {
+        uint8_t b = buf[bcdOff + i];
+        if ((b >> 4) > 9 || (b & 0x0F) > 9) return "";
+        if (b != 0) allZero = false;
+        char hx[4]; sprintf(hx, "%02X", b);
+        numStr += hx;
+    }
+    if (allZero) return "";
+    while (numStr.size() > 8 && numStr.rfind("00", 0) == 0) {
+        numStr.erase(0, 2);
+    }
+    std::string suffix;
+    for (size_t i = 0; i < asciiLen; i++) {
+        uint8_t c = buf[asciiOff + i];
+        if (c >= 0x21 && c <= 0x7E) suffix += (char)c;
+    }
+    return suffix.empty() ? numStr : (numStr + " " + suffix);
+}
+
 // Read Full 17-Character VIN from Physical Vehicle (Volvo D2 0xB9/0xB8 + UDS 0x22 F1 90 + OBD Mode 09 PID 02)
 static std::string ReadPhysicalVin_Locked() {
     if (!g_vci.isConnected || g_vci.isSimulator || !g_vci.channelHsCan) return "";
@@ -867,6 +890,17 @@ static std::string ReadPhysicalVin_Locked() {
             if (!v.empty()) return v;
         }
         if (SendReceiveD2_Locked(false, d2VinNodes[i], { 0xB8 }, resp, 220) && resp.size() >= 19 && resp[1] == 0xF8) {
+            std::string v = extractVin(resp, 2);
+            if (!v.empty()) return v;
+        }
+    }
+    // 1b. Read-only MS-CAN fallback for MY2011-2012 P1 PJB (D2 address 0x4F)
+    if (g_vci.hasMsCan) {
+        if (SendReceiveD2_Locked(true, 0x4F, { 0xB9, 0xF0 }, resp, 220) && resp.size() >= 20 && resp[1] == 0xF9) {
+            std::string v = extractVin(resp, 3);
+            if (!v.empty()) return v;
+        }
+        if (SendReceiveD2_Locked(true, 0x4F, { 0xB8 }, resp, 220) && resp.size() >= 19 && resp[1] == 0xF8) {
             std::string v = extractVin(resp, 2);
             if (!v.empty()) return v;
         }
@@ -2685,6 +2719,14 @@ static bool ExecuteP1Sector0CarConfigWrite_Locked(const std::vector<uint8_t>& pi
     std::vector<uint8_t> rxB9FC, rxB9FB;
     if (!SendReceiveD2_Locked(false, 0x50, { 0xB9, 0xFC }, rxB9FC, 800) ||
         rxB9FC.size() < 145 || rxB9FC[1] != 0xF9 || rxB9FC[2] != 0xFC) {
+        if (g_vci.hasMsCan) {
+            std::vector<uint8_t> rxPjb;
+            if (SendReceiveD2_Locked(true, 0x4F, { 0xB9, 0xFC }, rxPjb, 500) &&
+                rxPjb.size() >= 145 && rxPjb[1] == 0xF9 && rxPjb[2] == 0xFC) {
+                outJsonResp = "{\"success\":false,\"errorCode\":\"READ_ONLY_VARIANT_LOCK\",\"error\":\"READ_ONLY_VARIANT_LOCK: MY2011-2012 PJB 0x4F (MS-CAN) algılandı. Bu varyantın PBL/RAM-SBL yazma protokolü henüz canlı doğrulanmadığı için yalnızca salt-okunur okuma ve Dry-Run desteklenir; canlı yazma güvenlik gereği kilitlidir.\"}";
+                return false;
+            }
+        }
         outJsonResp = "{\"success\":false,\"error\":\"Normal modda CEM 0x50 üzerinden CarConfig (0xB9 0xFC) okunamadı. Kontak Konum II açık olmalıdır.\"}";
         return false;
     }
@@ -8287,6 +8329,40 @@ static int RunOfflineSelfTests() {
             "VCC reference-only routines cannot become CAN commands");
     }
 
+    // Test 10: Synthetic MY2011-2012 PJB 0x4F (MS-CAN) B9 F0/F5 decode, JC checksum & read-only guard
+    {
+        std::vector<uint8_t> synF0 = {
+            0x4F, 0xF9, 0xF0,
+            0x00, 0x31, 0x32, 0x72, 0x15, ' ', 'A', 'A',
+            0x31, 0x37, 0x64, 0x91, ' ', 'A', 'A'
+        };
+        std::vector<uint8_t> synF5 = {
+            0x4F, 0xF9, 0xF5,
+            0x00, 0x31, 0x37, 0x64, 0x83, ' ', 'A', 'A', 0x00, 0x00, 0x40, 0x00,
+            0x00, 0x31, 0x39, 0x48, 0x77, ' ', 'A', 'A', 0x00, 0x00, 0xC4, 0x00,
+            0x00, 0x31, 0x37, 0x63, 0x29, ' ', 'A', 'B', 0x00, 0xFC, 0x80, 0x00
+        };
+        std::string f0Part = DecodeVolvoBcdPartNumber(synF0, 3, 5, 8, 3);
+        std::string f0Diag = DecodeVolvoBcdPartNumber(synF0, 11, 4, 15, 3);
+        std::string f5Can  = DecodeVolvoBcdPartNumber(synF5, 3, 5, 8, 3);
+        std::string f5App  = DecodeVolvoBcdPartNumber(synF5, 15, 5, 20, 3);
+        std::string f5Loc  = DecodeVolvoBcdPartNumber(synF5, 27, 5, 32, 3);
+
+        std::vector<uint8_t> synCc(142, 0x00);
+        synCc[0] = 0x8C;
+        synCc[2] = 0x28; // base sum so Byte 35=0x02 yields checksum 0x2A
+        synCc[35] = 0x02;
+        synCc[1] = CalculateP1CarConfigChecksum(synCc.data());
+        bool cks02 = (synCc[1] == 0x2A);
+        synCc[35] = 0x06;
+        uint8_t cks06 = CalculateP1CarConfigChecksum(synCc.data());
+
+        chk(f0Part == "31327215 AA" && f0Diag == "31376491 AA" &&
+            f5Can == "31376483 AA" && f5App == "31394877 AA" && f5Loc == "31376329 AB" &&
+            cks02 && cks06 == 0x2E,
+            "MY2011-2012 PJB 0x4F B9 F0/F5 BCD+ASCII decode & CarConfig JC 0x02->0x06 checksum (0x2A->0x2E)");
+    }
+
     std::cout << (failures == 0 ? "ALL_SELFTESTS_PASSED\n" : "SELFTEST_FAILURES_DETECTED\n");
     return (failures == 0) ? 0 : 1;
 }
@@ -8475,6 +8551,7 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
                     { "SWM", 0x49, false }, { "SWM", 0x48, false },
                     { "ADM", 0x0B, false }, { "ADM", 0x7B, false },
                     // MS-CAN (125 kbps, Pins 3 & 11 via J2534-2 CAN_PS / DiCE)
+                    { "CEM", 0x4F, true }, // Read-only DTC probe for MY2011-2012 P1 PJB (never added to /api/clear_dtc)
                     { "DIM", 0x51, true },
                     { "CCM", 0x29, true },
                     { "SRS", 0x58, true },
@@ -8516,6 +8593,11 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
                 };
                 for (const auto& t : d2Targets) {
                     if (t.msCan && !g_vci.hasMsCan) continue;
+                    // Skip MS-CAN PJB 0x4F fallback if HS-CAN CEM (0x40/0x50) already responded
+                    if (t.nodeId == 0x4F && t.msCan &&
+                        std::find(respondedModules.begin(), respondedModules.end(), "CEM") != respondedModules.end()) {
+                        continue;
+                    }
                     std::vector<uint8_t> d2rx;
                     // Probe Volvo P1 2-byte DTC readout (0xAE 0x11) first
                     if (SendReceiveD2_Locked(t.msCan, t.nodeId, { 0xAE, 0x11 }, d2rx, 220) && d2rx.size() >= 2) {
@@ -9297,36 +9379,12 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
             // 2. Fall back to Volvo D2-on-CAN 0xB9 (Read Identification Block) on target's D2 bus
             if (!t.d2MsCan || g_vci.hasMsCan) {
                 auto decodeVolvoBcdPart = [](const std::vector<uint8_t>& buf, size_t bcdOff, size_t bcdLen, size_t asciiOff, size_t asciiLen) -> std::string {
-                    if (buf.size() < asciiOff + asciiLen || bcdLen == 0) return "";
-                    bool allZero = true;
-                    std::string numStr;
-                    for (size_t i = 0; i < bcdLen; i++) {
-                        uint8_t b = buf[bcdOff + i];
-                        if ((b >> 4) > 9 || (b & 0x0F) > 9) return "";
-                        if (b != 0) allZero = false;
-                        char hx[4]; sprintf(hx, "%02X", b);
-                        numStr += hx;
-                    }
-                    if (allZero) return "";
-                    while (numStr.size() > 8 && numStr.rfind("00", 0) == 0) {
-                        numStr.erase(0, 2);
-                    }
-                    std::string suffix;
-                    for (size_t i = 0; i < asciiLen; i++) {
-                        uint8_t c = buf[asciiOff + i];
-                        if (c >= 0x21 && c <= 0x7E) suffix += (char)c;
-                    }
-                    return suffix.empty() ? numStr : (numStr + " " + suffix);
+                    return DecodeVolvoBcdPartNumber(buf, bcdOff, bcdLen, asciiOff, asciiLen);
                 };
 
-                const uint8_t nodes[2] = { t.d2Node1, t.d2Node2 };
-                for (int n = 0; n < 2; n++) {
-                    if (nodes[n] == 0) continue;
-                    char nodeHex[8]; sprintf(nodeHex, "%02X", nodes[n]);
-                    std::string d2HwLabel = std::string("D2 Node 0x") + nodeHex + (t.d2MsCan ? " (MS-CAN)" : " (HS-CAN)");
-
+                auto queryD2IdentNode = [&](bool useMsCan, uint8_t nodeAddr, const std::string& d2HwLabel) -> bool {
                     std::vector<uint8_t> d2rxF0;
-                    if (SendReceiveD2_Locked(t.d2MsCan, nodes[n], { 0xB9, 0xF0 }, d2rxF0, timeoutMs) && d2rxF0.size() >= 11 && d2rxF0[1] == 0xF9) {
+                    if (SendReceiveD2_Locked(useMsCan, nodeAddr, { 0xB9, 0xF0 }, d2rxF0, timeoutMs) && d2rxF0.size() >= 11 && d2rxF0[1] == 0xF9) {
                         alive = true;
                         partNumber = decodeVolvoBcdPart(d2rxF0, 3, 5, 8, 3);
                         if (partNumber.empty()) partNumber = formatIdentBytes(d2rxF0, 3);
@@ -9334,7 +9392,7 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
 
                         std::vector<uint8_t> d2rxF5;
                         std::string swParts;
-                        if (SendReceiveD2_Locked(t.d2MsCan, nodes[n], { 0xB9, 0xF5 }, d2rxF5, timeoutMs) && d2rxF5.size() >= 11 && d2rxF5[1] == 0xF9) {
+                        if (SendReceiveD2_Locked(useMsCan, nodeAddr, { 0xB9, 0xF5 }, d2rxF5, timeoutMs) && d2rxF5.size() >= 11 && d2rxF5[1] == 0xF9) {
                             for (size_t off = 3; off + 8 <= d2rxF5.size(); off += 12) {
                                 std::string swItem = decodeVolvoBcdPart(d2rxF5, off, 5, off + 5, 3);
                                 if (!swItem.empty()) {
@@ -9348,9 +9406,9 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
                         else swVer = swParts;
 
                         std::vector<uint8_t> d2rxSer;
-                        if (SendReceiveD2_Locked(t.d2MsCan, nodes[n], { 0xB9, 0xFA }, d2rxSer, timeoutMs) && d2rxSer.size() > 3 && d2rxSer[1] == 0xF9) {
+                        if (SendReceiveD2_Locked(useMsCan, nodeAddr, { 0xB9, 0xFA }, d2rxSer, timeoutMs) && d2rxSer.size() > 3 && d2rxSer[1] == 0xF9) {
                             serial = formatIdentBytes(d2rxSer, 3);
-                        } else if (SendReceiveD2_Locked(t.d2MsCan, nodes[n], { 0xB9, 0xF8 }, d2rxSer, timeoutMs) && d2rxSer.size() > 3 && d2rxSer[1] == 0xF9) {
+                        } else if (SendReceiveD2_Locked(useMsCan, nodeAddr, { 0xB9, 0xF8 }, d2rxSer, timeoutMs) && d2rxSer.size() > 3 && d2rxSer[1] == 0xF9) {
                             serial = formatIdentBytes(d2rxSer, 3);
                         }
                         hwVer = d2HwLabel;
@@ -9359,7 +9417,7 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
 
                     auto readD2Block = [&](uint8_t blk) -> std::string {
                         std::vector<uint8_t> d2rx;
-                        if (SendReceiveD2_Locked(t.d2MsCan, nodes[n], { 0xB9, blk }, d2rx, timeoutMs) && d2rx.size() > 3 && d2rx[1] == 0xF9) {
+                        if (SendReceiveD2_Locked(useMsCan, nodeAddr, { 0xB9, blk }, d2rx, timeoutMs) && d2rx.size() > 3 && d2rx[1] == 0xF9) {
                             alive = true;
                             return formatIdentBytes(d2rx, 3);
                         }
@@ -9373,6 +9431,19 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
                         hwVer = d2HwLabel;
                         return true;
                     }
+                    return false;
+                };
+
+                const uint8_t nodes[2] = { t.d2Node1, t.d2Node2 };
+                for (int n = 0; n < 2; n++) {
+                    if (nodes[n] == 0) continue;
+                    char nodeHex[8]; sprintf(nodeHex, "%02X", nodes[n]);
+                    std::string d2HwLabel = std::string("D2 Node 0x") + nodeHex + (t.d2MsCan ? " (MS-CAN)" : " (HS-CAN)");
+                    if (queryD2IdentNode(t.d2MsCan, nodes[n], d2HwLabel)) return true;
+                }
+                // Read-only MS-CAN fallback for MY2011-2012 P1 PJB (0x4F) when HS-CAN CEM (0x40/0x50) does not answer
+                if (!alive && strcmp(t.name, "CEM") == 0 && g_vci.hasMsCan) {
+                    if (queryD2IdentNode(true, 0x4F, "D2 Node 0x4F (MS-CAN · PJB Read-Only)")) return true;
                 }
             }
             return false;
@@ -9584,6 +9655,7 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
     else if (endpoint == "/api/read_coding") {
         bool useLocalBackup = GetJsonBool(body, "useLocalBackup", false);
         bool cemResponded = false;
+        bool readOnlyVariant = false;
         std::string sourceStr = "offline_catalog_defaults";
         std::string ccProtocol = "";
         std::string vehInfoHex = "";
@@ -9612,6 +9684,26 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
                             }
                         }
                         break;
+                    }
+                }
+
+                // Priority 1b: MY2011-2012 P1 PJB fallback on MS-CAN 125 kbps (D2 0x4F, strictly read-only)
+                if (!cemResponded && g_vci.hasMsCan) {
+                    std::vector<uint8_t> rxCcd;
+                    if (SendReceiveD2_Locked(true, 0x4F, { 0xB9, 0xFC }, rxCcd, 800) && rxCcd.size() > 5 && rxCcd[1] == 0xF9 && rxCcd[2] == 0xFC) {
+                        cemResponded = true;
+                        readOnlyVariant = true;
+                        sourceStr = "cem_ecu";
+                        rawCcBytes.assign(rxCcd.begin() + 3, rxCcd.end());
+                        ccProtocol = "Volvo D2 0xB9 0xFC (PJB 0x4F · MS-CAN · READ-ONLY)";
+
+                        std::vector<uint8_t> rxInfo;
+                        if (SendReceiveD2_Locked(true, 0x4F, { 0xB9, 0xFB }, rxInfo, 400) && rxInfo.size() > 3 && rxInfo[1] == 0xF9 && rxInfo[2] == 0xFB) {
+                            for (size_t k = 3; k < rxInfo.size(); k++) {
+                                char b[4]; sprintf(b, "%02X", rxInfo[k]);
+                                vehInfoHex += b;
+                            }
+                        }
                     }
                 }
 
@@ -9656,6 +9748,7 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
 
         std::ostringstream ss;
         ss << "{\"success\":true,\"source\":\"" << sourceStr << "\",";
+        ss << "\"readOnly\":" << (readOnlyVariant ? "true" : "false") << ",";
         ss << "\"protocol\":\"" << EscapeJson(ccProtocol) << "\",";
         ss << "\"backupPath\":\"" << EscapeJson(backupPath) << "\",";
         AppendP1CarConfigStateFields(ss, rawCcBytes, vehInfoHex, g_car.cemFeatures,
@@ -9680,6 +9773,7 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
             std::vector<uint8_t> origSector(1024, 0xFF);
             std::string baseSource = "";
             bool hasBaseline = false;
+            bool baselineReadOnly = false;
 
             {
                 std::lock_guard<std::mutex> vlock(g_vciMutex);
@@ -9695,6 +9789,18 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
                             memcpy(&origSector[0x0000], &rxVi[3], copyVi);
                         }
                         baseSource = "live_cem_0x50";
+                        hasBaseline = true;
+                    } else if (g_vci.hasMsCan &&
+                               SendReceiveD2_Locked(true, 0x4F, { 0xB9, 0xFC }, rxCcd, 800) &&
+                               rxCcd.size() >= 145 && rxCcd[1] == 0xF9 && rxCcd[2] == 0xFC && rxCcd[3] == 0x8C) {
+                        memcpy(&origSector[0x0100], &rxCcd[3], 142);
+                        std::vector<uint8_t> rxVi;
+                        if (SendReceiveD2_Locked(true, 0x4F, { 0xB9, 0xFB }, rxVi, 500) && rxVi.size() > 3 && rxVi[1] == 0xF9) {
+                            size_t copyVi = ((rxVi.size() - 3) < 256) ? (rxVi.size() - 3) : 256;
+                            memcpy(&origSector[0x0000], &rxVi[3], copyVi);
+                        }
+                        baseSource = "live_pjb_0x4F_readonly";
+                        baselineReadOnly = true;
                         hasBaseline = true;
                     }
                 }
@@ -9752,6 +9858,7 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
                 sprintf(nCks, "0x%02X", newChecksum);
                 std::ostringstream ss;
                 ss << "{\"success\":true,\"dryRun\":true,\"baseline\":\"" << EscapeJson(baseSource) << "\","
+                   << "\"readOnly\":" << (baselineReadOnly ? "true" : "false") << ","
                    << "\"changedCount\":" << diffsJson.size() << ","
                    << "\"oldChecksumHex\":\"" << oCks << "\","
                    << "\"newChecksumHex\":\"" << nCks << "\","
@@ -9839,7 +9946,17 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
                             std::vector<uint8_t> rxCcd;
                             if (!SendReceiveD2_Locked(false, 0x50, { 0xB9, 0xFC }, rxCcd, 750) ||
                                 rxCcd.size() < 145 || rxCcd[1] != 0xF9 || rxCcd[2] != 0xFC || rxCcd[3] != 0x8C) {
-                                jsonResp = "{\"success\":false,\"error\":\"Mevcut P1 CEM CarConfig (0xB9 0xFC) okunamadı; güvenli yazma iptal edildi.\"}";
+                                if (g_vci.hasMsCan) {
+                                    std::vector<uint8_t> rxPjb;
+                                    if (SendReceiveD2_Locked(true, 0x4F, { 0xB9, 0xFC }, rxPjb, 500) &&
+                                        rxPjb.size() >= 145 && rxPjb[1] == 0xF9 && rxPjb[2] == 0xFC) {
+                                        jsonResp = "{\"success\":false,\"errorCode\":\"READ_ONLY_VARIANT_LOCK\",\"error\":\"READ_ONLY_VARIANT_LOCK: MY2011-2012 PJB 0x4F (MS-CAN) algılandı. Bu varyantın PBL/RAM-SBL yazma protokolü henüz canlı doğrulanmadığı için yalnızca salt-okunur okuma ve Dry-Run desteklenir; canlı yazma güvenlik gereği kilitlidir.\"}";
+                                    } else {
+                                        jsonResp = "{\"success\":false,\"error\":\"Mevcut P1 CEM CarConfig (0xB9 0xFC) okunamadı; güvenli yazma iptal edildi.\"}";
+                                    }
+                                } else {
+                                    jsonResp = "{\"success\":false,\"error\":\"Mevcut P1 CEM CarConfig (0xB9 0xFC) okunamadı; güvenli yazma iptal edildi.\"}";
+                                }
                             } else {
                                 uint8_t curRaw = (3 + dummyIdx < rxCcd.size()) ? rxCcd[3 + dummyIdx] : 0x01;
                                 size_t bIdx = 0; uint8_t newRaw = 0;
