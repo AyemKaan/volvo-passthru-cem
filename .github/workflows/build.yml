@@ -23,6 +23,13 @@ jobs:
         shell: cmd
         run: call build_server.bat
 
+      - name: Run offline self-tests
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "volvo_diag_server.exe")) { throw "volvo_diag_server.exe not produced!" }
+          .\volvo_diag_server.exe --selftest
+          if ($LASTEXITCODE -ne 0) { throw "Offline self-tests failed with exit code $LASTEXITCODE" }
+
       - name: Verify executable and generate SHA-256 checksums
         shell: pwsh
         run: |

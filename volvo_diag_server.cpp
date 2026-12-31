@@ -1,5 +1,5 @@
 // ============================================================================
-// Volvo PassThru CEM v2.30.02 · Full 6-Tab Open Source J2534 Suite (GPL-3.0)
+// Volvo PassThru CEM v2.30.03 · Full 6-Tab Open Source J2534 Suite (GPL-3.0)
 // Author  : Kaan Yıldırım (Ayem Kaan Yildirim)
 // Website : https://kaanyildirim.com/
 // GitHub  : https://github.com/AyemKaan
@@ -35,6 +35,7 @@
 #include <map>
 #include <set>
 #include <cstring>
+#include <functional>
 
 #include "volvo_dtc_full.generated.h"
 #include "volvo_service_reference.generated.h"
@@ -43,6 +44,80 @@
 #pragma comment(lib, "ws2_32.lib")
 #pragma comment(lib, "advapi32.lib")
 #pragma comment(lib, "shell32.lib")
+
+extern "C" BOOLEAN WINAPI SystemFunction036(PVOID RandomBuffer, ULONG RandomBufferLength);
+
+static std::string g_httpCsrfToken = "";
+static int g_listenPort = 8090;
+static std::atomic<int> g_activeHttpClients(0);
+static std::mutex g_sblWorkerMutex;
+static std::thread g_sblWorkerThread;
+
+static bool ConstantTimeEquals(const std::string& a, const std::string& b) {
+    if (a.size() != b.size()) return false;
+    unsigned char diff = 0;
+    for (size_t i = 0; i < a.size(); i++) {
+        diff |= (unsigned char)(a[i] ^ b[i]);
+    }
+    return diff == 0;
+}
+
+static std::string GenerateCsrfTokenHex() {
+    uint8_t rnd[32] = {0};
+    if (!SystemFunction036(rnd, sizeof(rnd))) {
+        return "";
+    }
+    std::ostringstream oss;
+    for (size_t i = 0; i < sizeof(rnd); i++) {
+        oss << std::hex << std::uppercase << std::setw(2) << std::setfill('0') << (int)rnd[i];
+    }
+    return oss.str();
+}
+
+static bool IsReservedDosDeviceStem(const std::string& seg) {
+    if (seg.empty()) return true;
+    if (seg.back() == '.' || seg.back() == ' ') return true;
+    std::string stem = seg;
+    size_t dot = stem.find('.');
+    if (dot != std::string::npos) stem = stem.substr(0, dot);
+    std::transform(stem.begin(), stem.end(), stem.begin(), [](unsigned char c){ return (char)std::toupper(c); });
+    if (stem == "CON" || stem == "PRN" || stem == "AUX" || stem == "NUL") return true;
+    if (stem.size() == 4 && (stem.compare(0, 3, "COM") == 0 || stem.compare(0, 3, "LPT") == 0) &&
+        stem[3] >= '1' && stem[3] <= '9') {
+        return true;
+    }
+    return false;
+}
+
+static std::string ToLowerAscii(std::string s) {
+    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c){ return (char)std::tolower(c); });
+    return s;
+}
+
+static std::string StripWinExtendedPrefix(std::string p) {
+    if (p.compare(0, 4, "\\\\?\\") == 0) return p.substr(4);
+    return p;
+}
+
+static bool IsPathStrictlyUnderRoot(const std::string& rootDir, const std::string& candidatePath) {
+    std::string r = ToLowerAscii(StripWinExtendedPrefix(rootDir));
+    std::string c = ToLowerAscii(StripWinExtendedPrefix(candidatePath));
+    while (!r.empty() && (r.back() == '\\' || r.back() == '/')) r.pop_back();
+    if (r.empty()) return false;
+    std::string prefix = r + "\\";
+    return c.size() > prefix.size() && c.compare(0, prefix.size(), prefix) == 0;
+}
+
+static std::string GetCanonicalFinalPath(const std::string& path) {
+    HANDLE h = CreateFileA(path.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (h == INVALID_HANDLE_VALUE) return "";
+    char finalBuf[MAX_PATH * 2] = {0};
+    DWORD n = GetFinalPathNameByHandleA(h, finalBuf, (DWORD)(sizeof(finalBuf) - 1), FILE_NAME_NORMALIZED);
+    CloseHandle(h);
+    if (n == 0 || n >= sizeof(finalBuf)) return "";
+    return StripWinExtendedPrefix(std::string(finalBuf, n));
+}
 
 // --- SAE J2534-1 (04.04) & J2534-2 (Pin-Switching / Dual-Bus) PassThru Definitions ---
 #define CAN                          0x00000005
@@ -150,12 +225,15 @@ struct J2534Interface {
     bool isConnected = false;
     bool isSimulator = false;
     bool readOnlySession = false;
+    bool hardwareReadOnlyLatched = false;
     std::string readOnlyReason = "";
     std::string deviceName = "";
 };
 
 static J2534Interface g_vci;
 static std::mutex g_vciMutex;
+
+static void StopP2KLineRelayOpener_Locked();
 
 static void LatchReadOnlySession_Locked(const std::string& reason) {
     if (!g_vci.readOnlySession) {
@@ -164,6 +242,22 @@ static void LatchReadOnlySession_Locked(const std::string& reason) {
     } else if (g_vci.readOnlyReason.empty() && !reason.empty()) {
         g_vci.readOnlyReason = reason;
     }
+    if (reason == "PJB_0x4F_MS_CAN") {
+        g_vci.hardwareReadOnlyLatched = true;
+    }
+    // Stop any active periodic/relay transmissions immediately when read-only latches
+    StopP2KLineRelayOpener_Locked();
+    if (g_vci.PassThruStopPeriodicMsg) {
+        if (g_vci.channelHsCan && g_vci.periodicHsKeepId) {
+            g_vci.PassThruStopPeriodicMsg(g_vci.channelHsCan, g_vci.periodicHsKeepId);
+            g_vci.periodicHsKeepId = 0;
+        }
+        if (g_vci.channelMsCan && g_vci.periodicMsKeepId) {
+            g_vci.PassThruStopPeriodicMsg(g_vci.channelMsCan, g_vci.periodicMsKeepId);
+            g_vci.periodicMsKeepId = 0;
+        }
+    }
+    g_vci.keepAliveActive = false;
 }
 
 // Strict deny-by-default outbound allowlist enforced at the common transport layer
@@ -391,6 +485,14 @@ static bool SendReceiveCan_Locked(uint32_t txCanId, const uint8_t* txData, uint3
         return false;
     }
 
+    if (g_vci.readOnlySession) {
+        // Strict allowlist in Read-Only mode: allow ONLY single-frame OBD-II read modes (01,02,03,07,09,0A)
+        bool obdReadOk = (txLen == 8 && txData != NULL && txData[0] >= 1 && txData[0] <= 7 &&
+                          (txData[1] == 0x01 || txData[1] == 0x02 || txData[1] == 0x03 ||
+                           txData[1] == 0x07 || txData[1] == 0x09 || txData[1] == 0x0A));
+        if (!obdReadOk) return false;
+    }
+
     DrainRxBuffer_Locked();
 
     PASSTHRU_MSG txMsg;
@@ -428,7 +530,8 @@ static bool SendReceiveCan_Locked(uint32_t txCanId, const uint8_t* txData, uint3
                     if (p != expectedPid) continue;
                 }
                 outRxPayload.clear();
-                for (unsigned long b = 4; b < rx[i].DataSize; b++) {
+                unsigned long frameEnd = (rx[i].DataSize < 12UL) ? rx[i].DataSize : 12UL;
+                for (unsigned long b = 4; b < frameEnd; b++) {
                     outRxPayload.push_back(rx[i].Data[b]);
                 }
                 return true;
@@ -448,7 +551,7 @@ static bool SendReceiveIsoTpOnBus_Locked(bool useMsCan, uint32_t txCanId, uint32
     if (!g_vci.isConnected || g_vci.isSimulator || !chan || !g_vci.PassThruWriteMsgs || !g_vci.PassThruReadMsgs) {
         return false;
     }
-    if (reqPayload.empty()) return false;
+    if (reqPayload.empty() || reqPayload.size() > 4095) return false;
     if (g_vci.readOnlySession && !IsIsoTpRequestAllowedInReadOnly(reqPayload)) {
         return false;
     }
@@ -485,8 +588,11 @@ static bool SendReceiveIsoTpOnBus_Locked(bool useMsCan, uint32_t txCanId, uint32
         // Wait for Flow Control (0x30)
         bool gotFc = false;
         uint8_t blockSize = 0, stMinMs = 5;
+        int waitCount = 0;
         auto fcStart = std::chrono::steady_clock::now();
-        while (!gotFc && std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - fcStart).count() < 250) {
+        auto fcHardLimit = fcStart + std::chrono::milliseconds(4000);
+        while (!gotFc && std::chrono::steady_clock::now() < fcHardLimit &&
+               std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - fcStart).count() < 250) {
             PASSTHRU_MSG rx[10];
             unsigned long numRx = 10;
             if (g_vci.PassThruReadMsgs(chan, rx, &numRx, 30) == STATUS_NOERROR && numRx > 0) {
@@ -502,6 +608,7 @@ static bool SendReceiveIsoTpOnBus_Locked(bool useMsCan, uint32_t txCanId, uint32
                             gotFc = true;
                             break;
                         } else if (fs == 0x01) {
+                            if (++waitCount > 16) return false;
                             fcStart = std::chrono::steady_clock::now(); // FlowStatus WAIT
                         } else if (fs == 0x02) {
                             return false; // Overflow
@@ -532,8 +639,11 @@ static bool SendReceiveIsoTpOnBus_Locked(bool useMsCan, uint32_t txCanId, uint32
             if (blockSize > 0 && blockSent >= blockSize && offset < reqPayload.size()) {
                 blockSent = 0;
                 bool nextFc = false;
+                int bsWaitCount = 0;
                 auto bsStart = std::chrono::steady_clock::now();
-                while (!nextFc && std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - bsStart).count() < 250) {
+                auto bsHardLimit = bsStart + std::chrono::milliseconds(4000);
+                while (!nextFc && std::chrono::steady_clock::now() < bsHardLimit &&
+                       std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - bsStart).count() < 250) {
                     PASSTHRU_MSG rx[10];
                     unsigned long numRx = 10;
                     if (g_vci.PassThruReadMsgs(chan, rx, &numRx, 25) == STATUS_NOERROR && numRx > 0) {
@@ -549,6 +659,7 @@ static bool SendReceiveIsoTpOnBus_Locked(bool useMsCan, uint32_t txCanId, uint32
                                     nextFc = true;
                                     break;
                                 } else if (fs == 0x01) {
+                                    if (++bsWaitCount > 16) return false;
                                     bsStart = std::chrono::steady_clock::now();
                                 } else if (fs == 0x02) {
                                     return false;
@@ -570,19 +681,23 @@ static bool SendReceiveIsoTpOnBus_Locked(bool useMsCan, uint32_t txCanId, uint32
     uint8_t reqSid = reqPayload[0];
 
     auto start = std::chrono::steady_clock::now();
-    while (std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count() < timeoutMs) {
+    int maxTotalMs = (std::max)(timeoutMs * 6, 5000);
+    auto hardDeadline = start + std::chrono::milliseconds(maxTotalMs);
+    while (std::chrono::steady_clock::now() < hardDeadline &&
+           std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count() < timeoutMs) {
         PASSTHRU_MSG rx[20];
         unsigned long numRx = 20;
         if (g_vci.PassThruReadMsgs(chan, rx, &numRx, 40) == STATUS_NOERROR && numRx > 0) {
             for (unsigned long i = 0; i < numRx; i++) {
                 if (rx[i].DataSize < 6) continue;
+                unsigned long frameEnd = (rx[i].DataSize < 12UL) ? rx[i].DataSize : 12UL;
                 uint32_t rxId = ((uint32_t)rx[i].Data[0] << 24) | ((uint32_t)rx[i].Data[1] << 16) | ((uint32_t)rx[i].Data[2] << 8) | (uint32_t)rx[i].Data[3];
                 if (!matchRxId(rxId)) continue;
 
                 uint8_t pci = rx[i].Data[4];
                 if (!receivingMulti && (pci & 0xF0) == 0x00) {
                     uint8_t sfLen = pci & 0x0F;
-                    if (sfLen == 0 || (unsigned long)(5 + sfLen) > rx[i].DataSize) continue;
+                    if (sfLen == 0 || (unsigned long)(5 + sfLen) > frameEnd) continue;
                     // Handle ResponsePending (0x7F reqSid 0x78)
                     if (sfLen >= 3 && rx[i].Data[5] == 0x7F && rx[i].Data[6] == reqSid && rx[i].Data[7] == 0x78) {
                         start = std::chrono::steady_clock::now();
@@ -599,7 +714,7 @@ static bool SendReceiveIsoTpOnBus_Locked(bool useMsCan, uint32_t txCanId, uint32
                     return true;
                 } else if (!receivingMulti && (pci & 0xF0) == 0x10) {
                     expectedTotal = ((pci & 0x0F) << 8) | rx[i].Data[5];
-                    if (expectedTotal < 7 || rx[i].DataSize < 12) continue;
+                    if (expectedTotal < 7 || expectedTotal > 4095 || frameEnd < 12) continue;
                     uint8_t respSid = rx[i].Data[6];
                     if (respSid == 0x7F) {
                         if (rx[i].Data[7] != reqSid) continue;
@@ -615,10 +730,13 @@ static bool SendReceiveIsoTpOnBus_Locked(bool useMsCan, uint32_t txCanId, uint32
                     expectedSeq = 1;
                     start = std::chrono::steady_clock::now();
 
-                    // Send Flow Control
-                    uint32_t fcTxId = (txCanId == 0x7DF || txCanId == 0x18DB33F1)
-                        ? ((rxId > 0x7FF) ? (0x18DA00F1 | ((rxId & 0xFF) << 8)) : (rxId - 8))
-                        : txCanId;
+                    // Send Flow Control (guard rxId - 8 underflow on 11-bit broadcast)
+                    uint32_t fcTxId = txCanId;
+                    if (txCanId == 0x7DF || txCanId == 0x18DB33F1) {
+                        if (rxId > 0x7FF) fcTxId = 0x18DA00F1 | ((rxId & 0xFF) << 8);
+                        else if (rxId >= 0x7E8 && rxId <= 0x7EF) fcTxId = rxId - 8;
+                        else continue;
+                    }
                     uint8_t fc[8] = { 0x30, 0x00, 0x00, 0, 0, 0, 0, 0 };
                     PASSTHRU_MSG fcMsg;
                     PackCanFrame(fcMsg, fcTxId, fc, 8, proto);
@@ -630,7 +748,7 @@ static bool SendReceiveIsoTpOnBus_Locked(bool useMsCan, uint32_t txCanId, uint32
                     if (seq != (expectedSeq & 0x0F)) continue;
                     expectedSeq++;
                     start = std::chrono::steady_clock::now();
-                    for (unsigned long b = 5; b < rx[i].DataSize && outRespPayload.size() < expectedTotal; b++) {
+                    for (unsigned long b = 5; b < frameEnd && outRespPayload.size() < expectedTotal; b++) {
                         outRespPayload.push_back(rx[i].Data[b]);
                     }
                     if (outRespPayload.size() >= expectedTotal) return true;
@@ -709,13 +827,17 @@ static bool SendReceiveD2_Locked(bool useMsCan, uint8_t ecuAddr,
     uint32_t lockedRxId = 0;
     uint8_t expectedD2Seq = 1;
     auto start = std::chrono::steady_clock::now();
+    int maxTotalMs = (std::max)(timeoutMs * 8, 5000);
+    auto hardDeadline = start + std::chrono::milliseconds(maxTotalMs);
 
-    while (std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count() < timeoutMs) {
+    while (std::chrono::steady_clock::now() < hardDeadline &&
+           std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count() < timeoutMs) {
         PASSTHRU_MSG rx[20];
         unsigned long numRx = 20;
         if (g_vci.PassThruReadMsgs(chan, rx, &numRx, 35) == STATUS_NOERROR && numRx > 0) {
             for (unsigned long i = 0; i < numRx; i++) {
                 if (rx[i].DataSize < 7) continue;
+                unsigned long frameEnd = (rx[i].DataSize < 12UL) ? rx[i].DataSize : 12UL;
                 uint32_t rxId = ((uint32_t)rx[i].Data[0] << 24) | ((uint32_t)rx[i].Data[1] << 16) | ((uint32_t)rx[i].Data[2] << 8) | (uint32_t)rx[i].Data[3];
                 if ((rxId & 1U) == 0) continue; // Volvo D2 responses always have odd 29-bit CAN ID
 
@@ -731,25 +853,25 @@ static bool SendReceiveD2_Locked(bool useMsCan, uint8_t ecuAddr,
                     uint8_t sfLen = pci & 0x07;
                     if (sfLen < 2) continue;
                     uint8_t respSrv = rx[i].Data[6];
-                    if (respSrv == 0x7E && rx[i].DataSize >= 8 && rx[i].Data[7] == reqSrv) {
+                    if (respSrv == 0x7E && frameEnd >= 8 && rx[i].Data[7] == reqSrv) {
                         // D2 General / Busy response
                         start = std::chrono::steady_clock::now();
                         continue;
                     }
-                    if (respSrv == 0x7F && rx[i].DataSize >= 9 && rx[i].Data[7] == reqSrv) {
+                    if (respSrv == 0x7F && frameEnd >= 9 && rx[i].Data[7] == reqSrv) {
                         if (rx[i].Data[8] == 0x78) {
                             start = std::chrono::steady_clock::now();
                             continue;
                         }
-                        for (uint8_t b = 0; b < sfLen && (unsigned long)(5 + b) < rx[i].DataSize; b++) {
+                        for (uint8_t b = 0; b < sfLen && (unsigned long)(5 + b) < frameEnd; b++) {
                             outD2Payload.push_back(rx[i].Data[5 + b]);
                         }
                         return true;
                     }
                     if (respSrv != (uint8_t)(reqSrv + 0x40)) continue;
-                    if (reqSrv == 0xB9 && (rx[i].DataSize < 8 || rx[i].Data[7] != reqBlockOffset)) continue;
+                    if (reqSrv == 0xB9 && (frameEnd < 8 || rx[i].Data[7] != reqBlockOffset)) continue;
 
-                    for (uint8_t b = 0; b < sfLen && (unsigned long)(5 + b) < rx[i].DataSize; b++) {
+                    for (uint8_t b = 0; b < sfLen && (unsigned long)(5 + b) < frameEnd; b++) {
                         outD2Payload.push_back(rx[i].Data[5 + b]);
                     }
                     return true;
@@ -757,14 +879,14 @@ static bool SendReceiveD2_Locked(bool useMsCan, uint8_t ecuAddr,
                     // First Frame
                     if (rx[i].Data[5] != ecuAddr) continue;
                     uint8_t respSrv = rx[i].Data[6];
-                    if (respSrv != (uint8_t)(reqSrv + 0x40) && !(respSrv == 0x7F && rx[i].DataSize >= 8 && rx[i].Data[7] == reqSrv)) continue;
-                    if (respSrv == (uint8_t)(reqSrv + 0x40) && reqSrv == 0xB9 && (rx[i].DataSize < 8 || rx[i].Data[7] != reqBlockOffset)) continue;
+                    if (respSrv != (uint8_t)(reqSrv + 0x40) && !(respSrv == 0x7F && frameEnd >= 8 && rx[i].Data[7] == reqSrv)) continue;
+                    if (respSrv == (uint8_t)(reqSrv + 0x40) && reqSrv == 0xB9 && (frameEnd < 8 || rx[i].Data[7] != reqBlockOffset)) continue;
 
                     receivingMulti = true;
                     lockedRxId = rxId;
                     expectedD2Seq = 1;
                     start = std::chrono::steady_clock::now();
-                    for (unsigned long b = 5; b < 12 && b < rx[i].DataSize; b++) {
+                    for (unsigned long b = 5; b < frameEnd; b++) {
                         outD2Payload.push_back(rx[i].Data[b]);
                     }
                 } else if (receivingMulti && rxId == lockedRxId && frameType == 0x00) {
@@ -772,13 +894,15 @@ static bool SendReceiveD2_Locked(bool useMsCan, uint8_t ecuAddr,
                     if ((pci & 0x07) != expectedD2Seq) continue;
                     expectedD2Seq = (uint8_t)((expectedD2Seq + 1) & 0x07);
                     start = std::chrono::steady_clock::now();
-                    for (unsigned long b = 5; b < 12 && b < rx[i].DataSize; b++) {
+                    if (outD2Payload.size() + 7 > 4096) return false;
+                    for (unsigned long b = 5; b < frameEnd; b++) {
                         outD2Payload.push_back(rx[i].Data[b]);
                     }
                 } else if (receivingMulti && rxId == lockedRxId && frameType == 0x40) {
                     // Last Frame: lower 3 bits hold final chunk byte count (0..7)
                     uint8_t lastLen = pci & 0x07;
-                    for (uint8_t b = 0; b < lastLen && (unsigned long)(5 + b) < rx[i].DataSize; b++) {
+                    if (outD2Payload.size() + lastLen > 4096) return false;
+                    for (uint8_t b = 0; b < lastLen && (unsigned long)(5 + b) < frameEnd; b++) {
                         outD2Payload.push_back(rx[i].Data[5 + b]);
                     }
                     return true;
@@ -790,12 +914,45 @@ static bool SendReceiveD2_Locked(bool useMsCan, uint8_t ecuAddr,
 }
 
 // Live OBD-II PID Query (Locked & Public Wrappers - Supports 29-bit and 11-bit CAN with Mode Cache)
-static int g_lastObdMode = -1; // 0 = 29-bit 0x18DB33F1, 1 = 11-bit 0x7DF, 2 = 11-bit 0x7E0
+static int g_lastObdMode = -1; // 0 = 29-bit 0x18DA10F1, 1 = 29-bit 0x18DB33F1, 2 = 11-bit 0x7E0, 3 = 11-bit 0x7DF
+static bool g_obdPidDiscoveryDone = false;
+static bool g_obdPidMaskValid = false;
+static uint32_t g_obdPidMasks[3] = { 0, 0, 0 };
+static uint32_t g_livePollCounter = 0;
+
+struct LiveTelemetryCache {
+    bool hasCoolant = false;   double coolant = 0.0;
+    bool hasAmbient = false;   double ambient = 0.0;
+    bool hasBatt = false;      double batt = 0.0;
+    bool hasBaro = false;      int baro = 1010;
+    bool hasLoad = false;      double load = 0.0;
+    bool hasThrottle = false;  double throttle = 0.0;
+    bool hasFuelTemp = false;  double fuelTemp = 0.0;
+    bool hasEgr = false;       double egr = 0.0;
+    bool hasDpfSoot = false;   double dpfSoot = 0.0;
+    bool hasDpfDiff = false;   double dpfDiff = 0.0;
+    bool hasDpfTemp = false;   double dpfTemp = 0.0;
+    void reset() { *this = LiveTelemetryCache(); }
+};
+static LiveTelemetryCache g_liveCache;
+
+static void ResetObdTelemetryState_Locked() {
+    g_lastObdMode = -1;
+    g_obdPidDiscoveryDone = false;
+    g_obdPidMaskValid = false;
+    g_obdPidMasks[0] = g_obdPidMasks[1] = g_obdPidMasks[2] = 0;
+    g_livePollCounter = 0;
+    g_liveCache.reset();
+}
 
 static bool TryObd2PidMode_Locked(int mode, uint8_t pid, const uint8_t* payload, std::vector<uint8_t>& outData, DWORD timeoutMs) {
     std::vector<uint8_t> rx;
-    uint32_t txId = (mode == 0) ? 0x18DB33F1U : ((mode == 1) ? 0x7DFU : 0x7E0U);
-    uint32_t rxMask = (mode == 0) ? 0x18DA0000U : 0x7E8U;
+    uint32_t txId = 0x7DFU;
+    uint32_t rxMask = 0x7E8U;
+    if (mode == 0) { txId = 0x18DA10F1U; rxMask = 0x18DAF110U; }
+    else if (mode == 1) { txId = 0x18DB33F1U; rxMask = 0x18DA0000U; }
+    else if (mode == 2) { txId = 0x7E0U; rxMask = 0x7E8U; }
+    else { txId = 0x7DFU; rxMask = 0x7E8U; }
     if (SendReceiveCan_Locked(txId, payload, 8, rxMask, 0x41, pid, rx, timeoutMs) && rx.size() >= 2 && rx[1] == 0x41) {
         outData = rx;
         g_lastObdMode = mode;
@@ -804,14 +961,103 @@ static bool TryObd2PidMode_Locked(int mode, uint8_t pid, const uint8_t* payload,
     return false;
 }
 
-static bool QueryObd2Pid_Locked(uint8_t pid, std::vector<uint8_t>& outData) {
+static bool QueryObd2Pid_Locked(uint8_t pid, std::vector<uint8_t>& outData, DWORD timeoutMs = 55) {
     uint8_t payload[8] = { 0x02, 0x01, pid, 0x00, 0x00, 0x00, 0x00, 0x00 };
-    if (g_lastObdMode >= 0 && g_lastObdMode <= 2) {
-        if (TryObd2PidMode_Locked(g_lastObdMode, pid, payload, outData, 55)) return true;
+    if (g_lastObdMode >= 0 && g_lastObdMode <= 3) {
+        if (TryObd2PidMode_Locked(g_lastObdMode, pid, payload, outData, timeoutMs)) return true;
+        if (g_obdPidMaskValid) return false; // Mode already locked via supported-PID discovery
     }
-    for (int m = 0; m < 3; m++) {
+    for (int m = 0; m < 4; m++) {
         if (m == g_lastObdMode) continue;
-        if (TryObd2PidMode_Locked(m, pid, payload, outData, 55)) return true;
+        if (TryObd2PidMode_Locked(m, pid, payload, outData, timeoutMs)) return true;
+    }
+    return false;
+}
+
+static void DiscoverSupportedObdPids_Locked() {
+    std::vector<uint8_t> rx;
+    uint8_t payload00[8] = { 0x02, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
+    bool got00 = false;
+    for (int m = 0; m < 4; m++) {
+        if (TryObd2PidMode_Locked(m, 0x00, payload00, rx, 110) && rx.size() >= 7) {
+            got00 = true;
+            break;
+        }
+    }
+    g_obdPidDiscoveryDone = true;
+    if (!got00) {
+        g_obdPidMaskValid = false;
+        return;
+    }
+    g_obdPidMasks[0] = ((uint32_t)rx[3] << 24) | ((uint32_t)rx[4] << 16) | ((uint32_t)rx[5] << 8) | (uint32_t)rx[6];
+    g_obdPidMasks[1] = 0;
+    g_obdPidMasks[2] = 0;
+    g_obdPidMaskValid = true;
+    if ((g_obdPidMasks[0] & 1U) != 0) {
+        if (QueryObd2Pid_Locked(0x20, rx, 110) && rx.size() >= 7) {
+            g_obdPidMasks[1] = ((uint32_t)rx[3] << 24) | ((uint32_t)rx[4] << 16) | ((uint32_t)rx[5] << 8) | (uint32_t)rx[6];
+        }
+    }
+    if ((g_obdPidMasks[1] & 1U) != 0) {
+        if (QueryObd2Pid_Locked(0x40, rx, 110) && rx.size() >= 7) {
+            g_obdPidMasks[2] = ((uint32_t)rx[3] << 24) | ((uint32_t)rx[4] << 16) | ((uint32_t)rx[5] << 8) | (uint32_t)rx[6];
+        }
+    }
+}
+
+static bool IsObdPidSupported_Locked(uint8_t pid) {
+    if (!g_obdPidMaskValid || pid == 0 || pid > 0x60) return true;
+    int idx = (pid - 1) / 32;
+    int bit = 31 - ((pid - 1) % 32);
+    return (g_obdPidMasks[idx] & (1U << bit)) != 0;
+}
+
+static bool QueryEcmDid22_Locked(uint16_t did, std::vector<uint8_t>& outData, int timeoutMs = 75) {
+    outData.clear();
+    uint8_t hi = (uint8_t)((did >> 8) & 0xFF);
+    uint8_t lo = (uint8_t)(did & 0xFF);
+    std::vector<uint8_t> req = { 0x22, hi, lo };
+    bool prefer29 = (g_lastObdMode <= 1);
+    uint32_t txIds[2] = { prefer29 ? 0x18DA10F1U : 0x7E0U, prefer29 ? 0x7E0U : 0x18DA10F1U };
+    uint32_t rxIds[2] = { prefer29 ? 0x18DAF110U : 0x7E8U, prefer29 ? 0x7E8U : 0x18DAF110U };
+    for (int t = 0; t < 2; t++) {
+        std::vector<uint8_t> rx;
+        if (SendReceiveIsoTp_Locked(txIds[t], rxIds[t], req, rx, timeoutMs)) {
+            if (rx.size() >= 3 && rx[0] == 0x7F && rx[1] == 0x22) {
+                return false;
+            }
+            if (rx.size() >= 4 && rx[0] == 0x62 && rx[1] == hi && rx[2] == lo) {
+                outData.assign(rx.begin() + 3, rx.end());
+                return true;
+            }
+        }
+        if ((g_lastObdMode == 0 || g_lastObdMode == 1) && t == 0) break;
+    }
+    return false;
+}
+
+static bool QueryEcmD2Signal_Locked(uint16_t sigId, int16_t& outRaw, int timeoutMs = 55) {
+    uint8_t hi = (uint8_t)((sigId >> 8) & 0xFF);
+    uint8_t lo = (uint8_t)(sigId & 0xFF);
+    std::vector<uint8_t> resp;
+    bool ok = SendReceiveD2_Locked(false, 0x11, { 0xA6, hi, lo, 0x01 }, resp, timeoutMs);
+    if (!ok && !g_vci.readOnlySession) {
+        uint8_t keep[8] = { 0xD8, 0, 0, 0, 0, 0, 0, 0 };
+        PASSTHRU_MSG km;
+        PackCanFrame(km, 0x000FFFFEU, keep, 8, g_vci.hsProtocol);
+        unsigned long n = 1;
+        if (g_vci.PassThruWriteMsgs && g_vci.PassThruWriteMsgs(g_vci.channelHsCan, &km, &n, 100) == STATUS_NOERROR) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            ok = SendReceiveD2_Locked(false, 0x11, { 0xA6, hi, lo, 0x01 }, resp, timeoutMs + 15);
+        }
+    }
+    if (ok && resp.size() >= 5 && resp[1] == 0xE6 && resp[2] == hi && resp[3] == lo) {
+        if (resp.size() >= 6) {
+            outRaw = (int16_t)(((uint16_t)resp[4] << 8) | resp[5]);
+        } else {
+            outRaw = (int16_t)(int8_t)resp[4];
+        }
+        return true;
     }
     return false;
 }
@@ -819,6 +1065,23 @@ static bool QueryObd2Pid_Locked(uint8_t pid, std::vector<uint8_t>& outData) {
 static bool QueryObd2Pid(uint8_t pid, std::vector<uint8_t>& outData) {
     std::lock_guard<std::mutex> lock(g_vciMutex);
     return QueryObd2Pid_Locked(pid, outData);
+}
+
+static std::string CalculateV50ManualGear(double speedKmh, double rpm, bool reverseActive, bool clutchPressed) {
+    if (reverseActive) return "R";
+    if (clutchPressed || speedKmh < 2.0 || rpm < 550.0) return "N";
+    double k = speedKmh / (rpm / 1000.0);
+    if (k >= 6.0 && k <= 12.0) return "1";
+    if (k > 12.0 && k <= 19.8) return "2";
+    if (k > 19.8 && k <= 28.8) return "3";
+    if (k > 28.8 && k <= 38.8) return "4";
+    if (k > 38.8 && k <= 56.0) return "5";
+    return "N";
+}
+
+static double CalculateBoostBarFromMapBaro(double mapKpa, double baroKpa) {
+    if (baroKpa < 60.0 || baroKpa > 115.0) baroKpa = 100.0;
+    return (mapKpa - baroKpa) / 100.0;
 }
 
 // Shared Volvo VIN Decoder (P1, P2, P3 & V40 II)
@@ -858,10 +1121,13 @@ static void DecodeVolvoVinInfo(const std::string& vin, std::string& model, std::
         else if (series == "BW") { model = "Volvo V70 III"; platform = "P3"; hasEPB = true; hasBMS = true; }
         else if (series == "BZ") { model = "Volvo XC70 III"; platform = "P3"; hasEPB = true; hasAWD = true; hasBMS = true; }
 
-        // Decode model year (VIN[9]) before engine flags so year-dependent checks (e.g. D5 DPF >= 2006) use the actual model year
-        char yChar = vin[9];
-        if (yChar >= '1' && yChar <= '9') year = 2000 + (yChar - '0');
-        else if (yChar >= 'A' && yChar <= 'Y') year = 2010 + (yChar - 'A');
+        // Decode model year (VIN[9]) using ISO 3779 30-char table (skips I, O, Q, U, Z)
+        char yChar = (char)std::toupper((unsigned char)vin[9]);
+        static const char* kIsoYearTable = "ABCDEFGHJKLMNPRSTVWXY123456789";
+        const char* yPos = strchr(kIsoYearTable, yChar);
+        if (yPos != NULL) {
+            year = 2010 + (int)(yPos - kIsoYearTable);
+        }
 
         std::string eng = vin.substr(5, 2);
         if (eng == "76" || eng == "84") {
@@ -880,7 +1146,10 @@ static void DecodeVolvoVinInfo(const std::string& vin, std::string& model, std::
 }
 
 static std::string DecodeVolvoBcdPartNumber(const std::vector<uint8_t>& buf, size_t bcdOff, size_t bcdLen, size_t asciiOff, size_t asciiLen) {
-    if (buf.size() < asciiOff + asciiLen || bcdLen == 0) return "";
+    if (bcdLen == 0 || bcdOff > buf.size() || bcdLen > buf.size() - bcdOff ||
+        asciiOff > buf.size() || asciiLen > buf.size() - asciiOff) {
+        return "";
+    }
     bool allZero = true;
     std::string numStr;
     for (size_t i = 0; i < bcdLen; i++) {
@@ -927,15 +1196,19 @@ static std::string ReadPhysicalVin_Locked() {
 
     std::vector<uint8_t> resp;
     // 1. Volvo P1/P2 D2-on-CAN (0x000FFFFE) Read VIN via CEM (0x40 P1, 0x50 P2) and ECM (0x7A, 0x11)
+    // NOTE: Service 0xB8 is intentionally removed everywhere (VIDA 3420 classifies 0xB8 as Write Data Block By Offset).
     const uint8_t d2VinNodes[4] = { 0x40, 0x50, 0x7A, 0x11 };
     for (int i = 0; i < 4; i++) {
-        if (SendReceiveD2_Locked(false, d2VinNodes[i], { 0xB9, 0xF0 }, resp, 220) && resp.size() >= 20 && resp[1] == 0xF9) {
+        if (SendReceiveD2_Locked(false, d2VinNodes[i], { 0xB9, 0xFB }, resp, 220) && resp.size() >= 20 && resp[1] == 0xF9 && resp[2] == 0xFB) {
             std::string v = extractVin(resp, 3);
             if (!v.empty()) return v;
         }
-        if (!g_vci.readOnlySession &&
-            SendReceiveD2_Locked(false, d2VinNodes[i], { 0xB8 }, resp, 220) && resp.size() >= 19 && resp[1] == 0xF8) {
-            std::string v = extractVin(resp, 2);
+        if (SendReceiveD2_Locked(false, d2VinNodes[i], { 0xB9, 0xF0 }, resp, 220) && resp.size() >= 20 && resp[1] == 0xF9 && resp[2] == 0xF0) {
+            std::string v = extractVin(resp, 3);
+            if (!v.empty()) return v;
+        }
+        if (SendReceiveD2_Locked(false, d2VinNodes[i], { 0xB9, 0xF8 }, resp, 220) && resp.size() >= 20 && resp[1] == 0xF9 && resp[2] == 0xF8) {
+            std::string v = extractVin(resp, 3);
             if (!v.empty()) return v;
         }
     }
@@ -981,7 +1254,8 @@ static std::string ReadPhysicalVin_Locked() {
 
 // Platform Compatibility Validator (Exact parity with UI hiddenFeatures: P2=52, P1=56, P3=67, Total=68)
 static bool IsFeatureSupportedOnPlatform(const std::string& feature, const std::string& platform) {
-    if (platform == "ALL" || platform.empty()) return true;
+    if (platform == "ALL") return true;
+    if (platform != "P1" && platform != "P2" && platform != "P3") return false;
 
     static const std::set<std::string> p2_unsupported = {
         "LANE_CHANGE_FLASH", "AUTO_HIGH_BEAM", "CORNERING_LIGHTS", "KEYLESS_DRIVE",
@@ -1049,17 +1323,33 @@ std::vector<RegistryDevice> EnumerateJ2534Devices() {
                     char nameBuf[256] = {0};
                     char vendorBuf[256] = {0};
                     char dllBuf[512] = {0};
-                    DWORD size = sizeof(nameBuf);
+                    DWORD regType = 0;
+                    DWORD size = sizeof(nameBuf) - 1;
+                    if (RegQueryValueExA(hSubKey, "Name", NULL, &regType, (LPBYTE)nameBuf, &size) != ERROR_SUCCESS ||
+                        (regType != REG_SZ && regType != REG_EXPAND_SZ)) {
+                        nameBuf[0] = '\0';
+                    }
+                    nameBuf[sizeof(nameBuf) - 1] = '\0';
 
-                    RegQueryValueExA(hSubKey, "Name", NULL, NULL, (LPBYTE)nameBuf, &size);
-                    size = sizeof(vendorBuf);
-                    RegQueryValueExA(hSubKey, "Vendor", NULL, NULL, (LPBYTE)vendorBuf, &size);
-                    size = sizeof(dllBuf);
-                    RegQueryValueExA(hSubKey, "FunctionLibrary", NULL, NULL, (LPBYTE)dllBuf, &size);
+                    regType = 0;
+                    size = sizeof(vendorBuf) - 1;
+                    if (RegQueryValueExA(hSubKey, "Vendor", NULL, &regType, (LPBYTE)vendorBuf, &size) != ERROR_SUCCESS ||
+                        (regType != REG_SZ && regType != REG_EXPAND_SZ)) {
+                        vendorBuf[0] = '\0';
+                    }
+                    vendorBuf[sizeof(vendorBuf) - 1] = '\0';
+
+                    regType = 0;
+                    size = sizeof(dllBuf) - 1;
+                    if (RegQueryValueExA(hSubKey, "FunctionLibrary", NULL, &regType, (LPBYTE)dllBuf, &size) != ERROR_SUCCESS ||
+                        (regType != REG_SZ && regType != REG_EXPAND_SZ)) {
+                        dllBuf[0] = '\0';
+                    }
+                    dllBuf[sizeof(dllBuf) - 1] = '\0';
 
                     if (strlen(dllBuf) > 0) {
                         DWORD attr = GetFileAttributesA(dllBuf);
-                        if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
+                        if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY) && !(attr & FILE_ATTRIBUTE_REPARSE_POINT)) {
                             RegistryDevice dev;
                             dev.name = (strlen(nameBuf) > 0) ? nameBuf : subKeyName;
                             dev.vendor = (strlen(vendorBuf) > 0) ? vendorBuf : "J2534 PassThru";
@@ -1084,7 +1374,7 @@ std::vector<RegistryDevice> EnumerateJ2534Devices() {
         if (slash != std::string::npos) {
             std::string teensyDll = dir.substr(0, slash + 1) + "teensy_j2534.dll";
             DWORD attr = GetFileAttributesA(teensyDll.c_str());
-            if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
+            if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY) && !(attr & FILE_ATTRIBUTE_REPARSE_POINT)) {
                 RegistryDevice tdev;
                 tdev.name = "Teensy 4.0 Dual-CAN J2534 (HS/MS-CAN)";
                 tdev.vendor = "PJRC / Volvo Suite";
@@ -1095,8 +1385,74 @@ std::vector<RegistryDevice> EnumerateJ2534Devices() {
     }
 
     scanHive(HKEY_LOCAL_MACHINE, KEY_WOW64_32KEY);
-    scanHive(HKEY_CURRENT_USER, 0);
     return list;
+}
+
+static bool IsSafeLocalJ2534DllPath(const std::string& rawPath, std::string& outFullPath, std::string& outErr) {
+    outFullPath.clear();
+    outErr.clear();
+    if (rawPath.empty()) {
+        outErr = "DLL yolu boş.";
+        return false;
+    }
+    for (size_t i = 0; i < rawPath.size(); i++) {
+        unsigned char c = (unsigned char)rawPath[i];
+        if (c < 0x20 || c == 0x7F) {
+            outErr = "DLL yolunda geçersiz kontrol karakteri.";
+            return false;
+        }
+    }
+    if (rawPath.compare(0, 2, "\\\\") == 0 || rawPath.compare(0, 2, "//") == 0) {
+        outErr = "Ağ/UNC DLL yollarına izin verilmez.";
+        return false;
+    }
+    if (rawPath.find("..") != std::string::npos) {
+        outErr = "DLL yolunda '..' geçişine izin verilmez.";
+        return false;
+    }
+    if (rawPath.size() < 7 || !std::isalpha((unsigned char)rawPath[0]) || rawPath[1] != ':' ||
+        (rawPath[2] != '\\' && rawPath[2] != '/')) {
+        outErr = "Yalnızca tam yerel sürücü yolu (örn. C:\\...\\driver.dll) kabul edilir.";
+        return false;
+    }
+    std::string lower = ToLowerAscii(rawPath);
+    if (lower.size() <= 4 || lower.compare(lower.size() - 4, 4, ".dll") != 0) {
+        outErr = "Yalnızca .dll uzantılı J2534 sürücüleri yüklenebilir.";
+        return false;
+    }
+    char rootDrive[4] = { (char)std::toupper((unsigned char)rawPath[0]), ':', '\\', '\0' };
+    if (GetDriveTypeA(rootDrive) != DRIVE_FIXED) {
+        outErr = "J2534 DLL yalnızca sabit yerel diskten (DRIVE_FIXED) yüklenebilir.";
+        return false;
+    }
+    char fullBuf[MAX_PATH * 2] = {0};
+    DWORD n = GetFullPathNameA(rawPath.c_str(), (DWORD)(sizeof(fullBuf) - 1), fullBuf, NULL);
+    if (n == 0 || n >= sizeof(fullBuf)) {
+        outErr = "DLL tam yolu çözümlenemedi.";
+        return false;
+    }
+    std::string fullPath(fullBuf, n);
+    std::string exeDir;
+    char exePath[MAX_PATH] = {0};
+    if (GetModuleFileNameA(NULL, exePath, MAX_PATH) > 0) {
+        std::string ep(exePath);
+        size_t sl = ep.find_last_of("\\/");
+        if (sl != std::string::npos) exeDir = ep.substr(0, sl);
+    }
+    if (!exeDir.empty()) {
+        std::string backupsDir = exeDir + "\\backups";
+        if (IsPathStrictlyUnderRoot(backupsDir, fullPath)) {
+            outErr = "backups klasöründen DLL yüklenmesi güvenlik gereği engellendi.";
+            return false;
+        }
+    }
+    DWORD attr = GetFileAttributesA(fullPath.c_str());
+    if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY) || (attr & FILE_ATTRIBUTE_REPARSE_POINT)) {
+        outErr = "J2534 DLL dosyası bulunamadı veya symlink/reparse point.";
+        return false;
+    }
+    outFullPath = fullPath;
+    return true;
 }
 
 // Helper to unescape JSON strings
@@ -1143,7 +1499,7 @@ static double ReadHardwareBatteryVoltage_Locked() {
 
 // Send one-shot Volvo D2 KeepDiagSession broadcast (0x000FFFFE: D8 00 00 00 00 00 00 00) on HS-CAN & MS-CAN
 static void SendD2KeepAliveBurst_Locked() {
-    if (!g_vci.PassThruWriteMsgs || g_vci.isSimulator) return;
+    if (!g_vci.PassThruWriteMsgs || g_vci.isSimulator || g_vci.readOnlySession) return;
     static const uint8_t keepPayload[8] = { 0xD8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
     if (g_vci.channelHsCan) {
         PASSTHRU_MSG m;
@@ -1164,6 +1520,7 @@ static void StartD2KeepDiagSession_Locked() {
     g_vci.keepAliveActive = false;
     g_vci.periodicHsKeepId = 0;
     g_vci.periodicMsKeepId = 0;
+    if (g_vci.readOnlySession) return;
     static const uint8_t keepPayload[8] = { 0xD8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
 
     if (g_vci.PassThruStartPeriodicMsg) {
@@ -1187,7 +1544,7 @@ static void StartD2KeepDiagSession_Locked() {
 
 // Early 1999-2004 Volvo P2 Diagnostic Relay Opener over K-Line Pin 7 (ISO9141 10400 bps: 84 40 13 B2 F0 03 every 2000ms)
 static void StartP2KLineRelayOpener_Locked() {
-    if (!g_vci.hasKLine || !g_vci.channelKLine || g_vci.p2RelayActive) return;
+    if (g_vci.readOnlySession || !g_vci.hasKLine || !g_vci.channelKLine || g_vci.p2RelayActive) return;
     static const uint8_t openRelay[6] = { 0x84, 0x40, 0x13, 0xB2, 0xF0, 0x03 };
     PASSTHRU_MSG rm;
     memset(&rm, 0, sizeof(rm));
@@ -1275,7 +1632,9 @@ static void DisconnectVci_Locked() {
     g_vci.isConnected = false;
     g_vci.isSimulator = false;
     g_vci.readOnlySession = false;
+    g_vci.hardwareReadOnlyLatched = false;
     g_vci.readOnlyReason.clear();
+    ResetObdTelemetryState_Locked();
 }
 
 static void DisconnectVci() {
@@ -1287,13 +1646,20 @@ static void DisconnectVci() {
 bool ConnectVci(const std::string& targetInput, const std::string& profileHint, std::string& outMsg, double& outVoltage, bool forceReadOnly = false) {
     std::lock_guard<std::mutex> lock(g_vciMutex);
 
-    std::string target = UnescapeJsonString(targetInput);
+    std::string target = targetInput;
+    bool prevHwRo = g_vci.hardwareReadOnlyLatched;
+    std::string prevRoReason = g_vci.readOnlyReason;
 
     if (g_vci.isConnected) {
         DisconnectVci_Locked();
     }
+    ResetObdTelemetryState_Locked();
     g_vci.readOnlySession = false;
     g_vci.readOnlyReason.clear();
+    if (prevHwRo) {
+        g_vci.hardwareReadOnlyLatched = true;
+        LatchReadOnlySession_Locked(prevRoReason.empty() ? "PJB_0x4F_MS_CAN" : prevRoReason);
+    }
     if (forceReadOnly) {
         LatchReadOnlySession_Locked("USER_REQUESTED_READ_ONLY");
     }
@@ -1312,13 +1678,14 @@ bool ConnectVci(const std::string& targetInput, const std::string& profileHint, 
         dllPath = devices[0].functionLibrary;
         g_vci.deviceName = devices[0].name;
     } else {
+        std::string targetLower = ToLowerAscii(target);
         for (const auto& d : devices) {
-            if (d.name == target || d.functionLibrary == target ||
-                d.name.find(target) != std::string::npos || target.find(d.name) != std::string::npos ||
-                (target.find("Teensy") != std::string::npos && d.name.find("Teensy") != std::string::npos) ||
-                (target.find("teensy_j2534") != std::string::npos && d.functionLibrary.find("teensy_j2534") != std::string::npos) ||
-                (target.find("Mongoose") != std::string::npos && d.name.find("Mongoose") != std::string::npos) ||
-                (target.find("monpj432") != std::string::npos && d.functionLibrary.find("monpj432") != std::string::npos)) {
+            std::string nameLower = ToLowerAscii(d.name);
+            std::string libLower = ToLowerAscii(d.functionLibrary);
+            if (_stricmp(d.name.c_str(), target.c_str()) == 0 ||
+                _stricmp(d.functionLibrary.c_str(), target.c_str()) == 0 ||
+                (targetLower == "teensy" && (nameLower.find("teensy") != std::string::npos || libLower.find("teensy_j2534") != std::string::npos)) ||
+                (targetLower == "mongoose" && (nameLower.find("mongoose") != std::string::npos || libLower.find("monpj432") != std::string::npos))) {
                 dllPath = d.functionLibrary;
                 g_vci.deviceName = d.name;
                 break;
@@ -1331,10 +1698,17 @@ bool ConnectVci(const std::string& targetInput, const std::string& profileHint, 
         g_vci.deviceName = target;
     }
 
-    HMODULE h = LoadLibraryA(dllPath.c_str());
+    std::string validDllPath, dllErr;
+    if (!IsSafeLocalJ2534DllPath(dllPath, validDllPath, dllErr)) {
+        outVoltage = 0.0;
+        outMsg = "Güvenli olmayan J2534 DLL yolu reddedildi: " + dllErr;
+        return false;
+    }
+
+    HMODULE h = LoadLibraryExA(validDllPath.c_str(), NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
     if (!h) {
         outVoltage = 0.0;
-        outMsg = "Failed to load hardware driver DLL: " + dllPath + " (Err=" + std::to_string(GetLastError()) + ")";
+        outMsg = "Failed to load hardware driver DLL: " + validDllPath + " (Err=" + std::to_string(GetLastError()) + ")";
         return false;
     }
 
@@ -1483,18 +1857,20 @@ bool ConnectVci(const std::string& targetInput, const std::string& profileHint, 
     // 3. Optional K-Line (Pin 7, ISO9141 10400 bps for Early 1999-2004 P2 Diagnostic Relay)
     g_vci.hasKLine = false;
     g_vci.channelKLine = 0;
-    unsigned long kChan = 0;
-    long kStatus = g_vci.PassThruConnect(g_vci.deviceId, ISO9141, ISO9141_K_LINE_ONLY, 10400, &kChan);
-    if (kStatus != STATUS_NOERROR) {
-        kStatus = g_vci.PassThruConnect(g_vci.deviceId, ISO9141, 0, 10400, &kChan);
-    }
-    if (kStatus == STATUS_NOERROR && kChan != 0) {
-        g_vci.channelKLine = kChan;
-        g_vci.hasKLine = true;
-        PASSTHRU_MSG km = {0}, kp = {0};
-        km.ProtocolID = ISO9141; km.DataSize = 1;
-        kp.ProtocolID = ISO9141; kp.DataSize = 1;
-        g_vci.PassThruStartMsgFilter(g_vci.channelKLine, PASS_FILTER, &km, &kp, NULL, &g_vci.filterKLine);
+    if (!g_vci.readOnlySession) {
+        unsigned long kChan = 0;
+        long kStatus = g_vci.PassThruConnect(g_vci.deviceId, ISO9141, ISO9141_K_LINE_ONLY, 10400, &kChan);
+        if (kStatus != STATUS_NOERROR) {
+            kStatus = g_vci.PassThruConnect(g_vci.deviceId, ISO9141, 0, 10400, &kChan);
+        }
+        if (kStatus == STATUS_NOERROR && kChan != 0) {
+            g_vci.channelKLine = kChan;
+            g_vci.hasKLine = true;
+            PASSTHRU_MSG km = {0}, kp = {0};
+            km.ProtocolID = ISO9141; km.DataSize = 1;
+            kp.ProtocolID = ISO9141; kp.DataSize = 1;
+            g_vci.PassThruStartMsgFilter(g_vci.channelKLine, PASS_FILTER, &km, &kp, NULL, &g_vci.filterKLine);
+        }
     }
 
     g_vci.isConnected = true;
@@ -1569,40 +1945,54 @@ bool ConnectVci(const std::string& targetInput, const std::string& profileHint, 
 // Forward declaration for SHA-256 integrity check on embedded UI payload
 static std::string Sha256Hex(const uint8_t* data, size_t len);
 
-// Load HTML File (resolves external dev index.html next to exe first, otherwise verifies & decodes embedded UI)
+// Load HTML File (resolves index.html strictly next to executable — no CWD fallback)
 std::string LoadHtmlFile() {
+    std::string html;
     char exePath[MAX_PATH] = {0};
     if (GetModuleFileNameA(NULL, exePath, MAX_PATH) > 0) {
         std::string dir(exePath);
         size_t slash = dir.find_last_of("\\/");
         if (slash != std::string::npos) {
             std::string candidate = dir.substr(0, slash + 1) + "index.html";
-            std::ifstream fExe(candidate, std::ios::binary);
-            if (fExe.is_open()) {
-                std::ostringstream ss;
-                ss << fExe.rdbuf();
-                return ss.str();
+            DWORD attr = GetFileAttributesA(candidate.c_str());
+            if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY) && !(attr & FILE_ATTRIBUTE_REPARSE_POINT)) {
+                std::ifstream fExe(candidate, std::ios::binary);
+                if (fExe.is_open()) {
+                    std::ostringstream ss;
+                    ss << fExe.rdbuf();
+                    html = ss.str();
+                }
             }
         }
     }
-    std::ifstream fRel("index.html", std::ios::binary);
-    if (fRel.is_open()) {
-        std::ostringstream ss;
-        ss << fRel.rdbuf();
-        return ss.str();
+    if (html.empty()) {
+        return "<html><body><h2>Volvo PassThru CEM v2.30.03</h2><p>Place <code>index.html</code> next to <code>volvo_diag_server.exe</code>.</p><p>by <a href=\"https://kaanyildirim.com/\">Kaan Yıldırım</a> · <a href=\"https://github.com/AyemKaan/volvo-passthru-cem\">https://github.com/AyemKaan/volvo-passthru-cem</a> (GNU GPL-3.0)</p></body></html>";
     }
-    return "<html><body><h2>Volvo PassThru CEM v2.30.02</h2><p>Place <code>index.html</code> next to <code>volvo_diag_server.exe</code>.</p><p>by <a href=\"https://kaanyildirim.com/\">Kaan Yıldırım</a> · <a href=\"https://github.com/AyemKaan/volvo-passthru-cem\">https://github.com/AyemKaan/volvo-passthru-cem</a> (GNU GPL-3.0)</p></body></html>";
+    const std::string tokenPlaceholder = "__VOLVO_CSRF_TOKEN__";
+    size_t tp = html.find(tokenPlaceholder);
+    if (tp != std::string::npos) {
+        while (tp != std::string::npos) {
+            html.replace(tp, tokenPlaceholder.size(), g_httpCsrfToken);
+            tp = html.find(tokenPlaceholder, tp + g_httpCsrfToken.size());
+        }
+    } else if (!g_httpCsrfToken.empty()) {
+        size_t headPos = html.find("<head>");
+        if (headPos != std::string::npos) {
+            html.insert(headPos + 6, "\n<meta name=\"volvo-csrf-token\" content=\"" + g_httpCsrfToken + "\">");
+        }
+    }
+    return html;
 }
 
-// HTTP Response Helper
+// HTTP Response Helper (strict loopback security headers, no wildcard/CORS headers)
 void SendHttpResponse(SOCKET sock, const std::string& contentType, const std::string& body, const char* statusLine = "HTTP/1.1 200 OK") {
     std::ostringstream ss;
     ss << statusLine << "\r\n";
     ss << "Content-Type: " << contentType << "; charset=utf-8\r\n";
     ss << "Content-Length: " << body.length() << "\r\n";
-    ss << "Access-Control-Allow-Origin: http://127.0.0.1:8090\r\n";
-    ss << "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n";
-    ss << "Access-Control-Allow-Headers: Content-Type\r\n";
+    ss << "X-Content-Type-Options: nosniff\r\n";
+    ss << "X-Frame-Options: DENY\r\n";
+    ss << "Cache-Control: no-store\r\n";
     ss << "Connection: close\r\n\r\n";
     ss << body;
 
@@ -1635,17 +2025,94 @@ std::string EscapeJson(const std::string& input) {
 }
 
 static size_t FindJsonValueStart(const std::string& body, const std::string& key) {
-    std::string search = "\"" + key + "\"";
-    size_t pos = 0;
-    while ((pos = body.find(search, pos)) != std::string::npos) {
-        size_t afterKey = pos + search.length();
-        while (afterKey < body.size() && (body[afterKey] == ' ' || body[afterKey] == '\t' || body[afterKey] == '\r' || body[afterKey] == '\n')) afterKey++;
-        if (afterKey < body.size() && body[afterKey] == ':') {
-            size_t valPos = afterKey + 1;
-            while (valPos < body.size() && (body[valPos] == ' ' || body[valPos] == '\t' || body[valPos] == '\r' || body[valPos] == '\n')) valPos++;
-            return valPos;
+    // Lexer-aware top-level object scanner: skips string contents, tracks {}/[] depth
+    size_t i = 0;
+    const size_t n = body.size();
+    auto skipWs = [&]() {
+        while (i < n && (body[i] == ' ' || body[i] == '\t' || body[i] == '\r' || body[i] == '\n')) i++;
+    };
+    auto parseRawString = [&](std::string& outKey) -> bool {
+        outKey.clear();
+        if (i >= n || body[i] != '"') return false;
+        i++;
+        while (i < n) {
+            char c = body[i++];
+            if (c == '\\') {
+                if (i >= n) return false;
+                char esc = body[i++];
+                switch (esc) {
+                    case '"':  outKey.push_back('"'); break;
+                    case '\\': outKey.push_back('\\'); break;
+                    case '/':  outKey.push_back('/'); break;
+                    case 'b':  outKey.push_back('\b'); break;
+                    case 'f':  outKey.push_back('\f'); break;
+                    case 'n':  outKey.push_back('\n'); break;
+                    case 'r':  outKey.push_back('\r'); break;
+                    case 't':  outKey.push_back('\t'); break;
+                    default:   outKey.push_back(esc); break;
+                }
+            } else if (c == '"') {
+                return true;
+            } else if ((unsigned char)c < 0x20) {
+                return false;
+            } else {
+                outKey.push_back(c);
+            }
         }
-        pos = afterKey;
+        return false;
+    };
+    auto skipValue = [&]() -> bool {
+        skipWs();
+        if (i >= n) return false;
+        if (body[i] == '"') {
+            std::string dummy;
+            return parseRawString(dummy);
+        }
+        if (body[i] == '{' || body[i] == '[') {
+            int depth = 0;
+            bool inStr = false;
+            while (i < n) {
+                char c = body[i++];
+                if (inStr) {
+                    if (c == '\\') {
+                        if (i >= n) return false;
+                        i++;
+                    } else if (c == '"') {
+                        inStr = false;
+                    }
+                } else {
+                    if (c == '"') inStr = true;
+                    else if (c == '{' || c == '[') depth++;
+                    else if (c == '}' || c == ']') {
+                        depth--;
+                        if (depth == 0) return true;
+                    }
+                }
+            }
+            return false;
+        }
+        while (i < n && body[i] != ',' && body[i] != '}' && body[i] != ']' &&
+               body[i] != ' ' && body[i] != '\t' && body[i] != '\r' && body[i] != '\n') {
+            i++;
+        }
+        return true;
+    };
+
+    skipWs();
+    if (i >= n || body[i] != '{') return std::string::npos;
+    i++;
+    while (i < n) {
+        skipWs();
+        if (i >= n || body[i] == '}') return std::string::npos;
+        if (body[i] == ',') { i++; continue; }
+        std::string curKey;
+        if (!parseRawString(curKey)) return std::string::npos;
+        skipWs();
+        if (i >= n || body[i] != ':') return std::string::npos;
+        i++;
+        skipWs();
+        if (curKey == key) return i;
+        if (!skipValue()) return std::string::npos;
     }
     return std::string::npos;
 }
@@ -1654,20 +2121,58 @@ std::string GetJsonString(const std::string& body, const std::string& key) {
     size_t v = FindJsonValueStart(body, key);
     if (v == std::string::npos || v >= body.size() || body[v] != '"') return "";
     std::string out;
-    for (size_t i = v + 1; i < body.size(); i++) {
-        if (body[i] == '\\' && i + 1 < body.size()) {
-            out += body[i];
-            out += body[i + 1];
-            i++;
-        } else if (body[i] == '"') {
+    size_t i = v + 1;
+    while (i < body.size()) {
+        unsigned char c = (unsigned char)body[i++];
+        if (c == '\\') {
+            if (i >= body.size()) return "";
+            char esc = body[i++];
+            switch (esc) {
+                case '"':  out.push_back('"'); break;
+                case '\\': out.push_back('\\'); break;
+                case '/':  out.push_back('/'); break;
+                case 'b':  out.push_back('\b'); break;
+                case 'f':  out.push_back('\f'); break;
+                case 'n':  out.push_back('\n'); break;
+                case 'r':  out.push_back('\r'); break;
+                case 't':  out.push_back('\t'); break;
+                case 'u': {
+                    if (i + 4 > body.size()) return "";
+                    unsigned int cp = 0;
+                    for (int k = 0; k < 4; k++) {
+                        char hc = body[i + k];
+                        cp <<= 4;
+                        if (hc >= '0' && hc <= '9') cp |= (unsigned int)(hc - '0');
+                        else if (hc >= 'a' && hc <= 'f') cp |= (unsigned int)(hc - 'a' + 10);
+                        else if (hc >= 'A' && hc <= 'F') cp |= (unsigned int)(hc - 'A' + 10);
+                        else return "";
+                    }
+                    i += 4;
+                    if (cp < 0x20 || cp == 0x7F) return "";
+                    if (cp < 0x80) {
+                        out.push_back((char)cp);
+                    } else if (cp < 0x800) {
+                        out.push_back((char)(0xC0 | (cp >> 6)));
+                        out.push_back((char)(0x80 | (cp & 0x3F)));
+                    } else {
+                        out.push_back((char)(0xE0 | (cp >> 12)));
+                        out.push_back((char)(0x80 | ((cp >> 6) & 0x3F)));
+                        out.push_back((char)(0x80 | (cp & 0x3F)));
+                    }
+                    break;
+                }
+                default:
+                    return "";
+            }
+        } else if (c == '"') {
             return out;
-        } else if (body[i] == '\\' || (unsigned char)body[i] < 0x20) {
-            return std::string(1, '\xFF');
+        } else if (c < 0x20) {
+            return "";
         } else {
-            out += body[i];
+            out.push_back((char)c);
         }
     }
-    return std::string(1, '\xFF');
+    return "";
 }
 
 int GetJsonInt(const std::string& body, const std::string& key, int defaultVal = 0) {
@@ -1724,6 +2229,7 @@ static bool GetJsonBool(const std::string& body, const std::string& key, bool de
 
 // Standalone SHA-256 implementation (C++14, zero external dependencies)
 static std::string Sha256Hex(const uint8_t* data, size_t len) {
+    if (len > 0x7FFFFFFFU) return "";
     static const uint32_t K[64] = {
         0x428a2f98UL,0x71374491UL,0xb5c0fbcfUL,0xe9b5dba5UL,0x3956c25bUL,0x59f111f1UL,0x923f82a4UL,0xab1c5ed5UL,
         0xd807aa98UL,0x12835b01UL,0x243185beUL,0x550c7dc3UL,0x72be5d74UL,0x80deb1feUL,0x9bdc06a7UL,0xc19bf174UL,
@@ -1797,6 +2303,7 @@ static std::string Base64Encode(const uint8_t* data, size_t len) {
 
 static bool Base64Decode(const std::string& b64, std::vector<uint8_t>& out) {
     out.clear();
+    if (b64.size() > 12U * 1024U * 1024U) return false;
     static int8_t rev[256];
     static bool revInit = false;
     if (!revInit) {
@@ -1919,15 +2426,11 @@ static std::string GetExeDir() {
 }
 
 static std::string ResolveWorkspaceRelativePath(const std::string& relPath) {
-    std::string candidates[2] = {
-        GetExeDir() + "\\" + relPath,
-        relPath
-    };
-    for (int i = 0; i < 2; i++) {
-        DWORD attr = GetFileAttributesA(candidates[i].c_str());
-        if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
-            return candidates[i];
-        }
+    if (relPath.empty() || relPath.find("..") != std::string::npos) return "";
+    std::string candidate = GetExeDir() + "\\" + relPath;
+    DWORD attr = GetFileAttributesA(candidate.c_str());
+    if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY) && !(attr & FILE_ATTRIBUTE_REPARSE_POINT)) {
+        return candidate;
     }
     return "";
 }
@@ -1976,26 +2479,37 @@ static bool LoadAndVerifySblHexFile32(const std::string& relPath,
     std::string raw;
     std::string hexPath = ResolveWorkspaceRelativePath(relPath);
     if (!hexPath.empty()) {
-        std::ifstream ifs(hexPath, std::ios::binary);
+        std::ifstream ifs(hexPath, std::ios::binary | std::ios::ate);
         if (!ifs.is_open()) {
             outErr = "SBL dosyasi acilamadi: " + hexPath;
             return false;
         }
-        raw.assign((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        std::streamoff sz = ifs.tellg();
+        if (sz <= 0 || sz > 1048576) {
+            outErr = "SBL dosyasi gecersiz boyutlu (> 1 MB).";
+            return false;
+        }
+        ifs.seekg(0, std::ios::beg);
+        raw.resize((size_t)sz);
+        ifs.read(&raw[0], sz);
         ifs.close();
+        if (ifs.fail()) {
+            outErr = "SBL dosyasi okunamadi: " + hexPath;
+            return false;
+        }
     } else if (!GetEmbeddedSblHex(relPath, raw)) {
         outErr = "SBL dosyasi bulunamadi: " + relPath;
         return false;
     }
-    if (raw.empty()) {
-        outErr = "SBL dosyasi bos.";
+    if (raw.empty() || raw.size() > 1048576U) {
+        outErr = "SBL dosyasi bos veya izin verilen boyuttan (> 1 MB) buyuk.";
         return false;
     }
 
     outSha256 = Sha256Hex((const uint8_t*)raw.data(), raw.size());
     std::string expUpper = expectedSha256;
     std::transform(expUpper.begin(), expUpper.end(), expUpper.begin(), [](unsigned char c){ return (char)std::toupper(c); });
-    if (!expUpper.empty() && outSha256 != expUpper) {
+    if (expUpper.size() != 64 || outSha256 != expUpper) {
         outErr = "SBL SHA-256 uyusmazligi! Beklenen: " + expUpper + ", Bulunan: " + outSha256;
         return false;
     }
@@ -2292,7 +2806,7 @@ static std::string DescribeP1CarConfigValueTr(size_t byteIdx, uint8_t val) {
         case 19: return (val <= 0x01) ? "Katlanir Ayna Kapali" : "Elektrikli Katlanir Ayna Acik";
         case 20: return (val <= 0x01) ? "Hafizali Koltuk Yok" : "Hafizali Koltuk Aktif";
         case 21: return (val == 0x02) ? "Dizel" : ((val == 0x01) ? "Benzin" : "Yakit #" + std::to_string((int)val));
-        case 23: return (val == 0x29) ? "1.6D D4164T Turbo Dizel" : ("Motor Kodu 0x" + std::to_string((int)val));
+        case 23: return (val == 0x29) ? "1.6D D4164T Turbo Dizel" : ([&](){ char hb[8]; sprintf(hb, "0x%02X", val); return std::string("Motor Kodu ") + hb; })();
         case 24: return (val == 0x33) ? "434 MHz Avrupa Kumanda" : ("RF Kod #" + std::to_string((int)val));
         case 25: return (val <= 0x01) ? "Kapali" : ("Acik (Yol Bilgisayari Tip-" + std::to_string((int)val) + ")");
         case 26: return (val <= 0x01) ? "Kapali" : "Acik (Hareket Halinde Otomatik Kilit)";
@@ -2304,7 +2818,7 @@ static std::string DescribeP1CarConfigValueTr(size_t byteIdx, uint8_t val) {
             if (val == 0x04) return "0x04 DRL 0P - Konum 0 ve Park'ta ozel gunduz fari (DRL)";
             if (val == 0x05) return "0x05 DRL A - AUTO konumunda ozel gunduz fari (DRL)";
             if (val == 0x06) return "0x06 DRL DA - Tum konumlarda ozel DRL / gece kisa far";
-            return "JC Mod 0x" + std::to_string((int)val);
+            return ([&](){ char hb[8]; sprintf(hb, "0x%02X", val); return std::string("JC Mod ") + hb; })();
         case 37: return (val <= 0x01) ? "Yok / Kapali" : "On Sis Fari Aktif";
         case 47: return (val <= 0x01) ? "Yok / Kapali" : "Yagmur Sensoru (RSM) Aktif";
         case 48: return (val <= 0x01) ? "Yok / Kapali" : "Keyless Entry/Go Aktif";
@@ -2372,7 +2886,7 @@ static std::string DescribeP1CarConfigValueEn(size_t byteIdx, uint8_t val) {
         case 19: return (val <= 0x01) ? "Power Fold Mirrors Off" : "Power Fold Mirrors On";
         case 20: return (val <= 0x01) ? "No Memory Seat" : "Memory Seat Active";
         case 21: return (val == 0x02) ? "Diesel" : ((val == 0x01) ? "Petrol" : "Fuel #" + std::to_string((int)val));
-        case 23: return (val == 0x29) ? "1.6D D4164T Turbo Diesel" : ("Engine Code 0x" + std::to_string((int)val));
+        case 23: return (val == 0x29) ? "1.6D D4164T Turbo Diesel" : ([&](){ char hb[8]; sprintf(hb, "0x%02X", val); return std::string("Engine Code ") + hb; })();
         case 24: return (val == 0x33) ? "434 MHz Europe Remote" : ("RF Code #" + std::to_string((int)val));
         case 25: return (val <= 0x01) ? "Off" : ("On (Trip Computer Type-" + std::to_string((int)val) + ")");
         case 26: return (val <= 0x01) ? "Off" : "On (Auto-Lock While Driving)";
@@ -2384,7 +2898,7 @@ static std::string DescribeP1CarConfigValueEn(size_t byteIdx, uint8_t val) {
             if (val == 0x04) return "0x04 DRL 0P - Dedicated DRL in positions 0 and P";
             if (val == 0x05) return "0x05 DRL A - Dedicated DRL in AUTO position";
             if (val == 0x06) return "0x06 DRL DA - Dedicated DRL or dipped beam in every position";
-            return "JC Mode 0x" + std::to_string((int)val);
+            return ([&](){ char hb[8]; sprintf(hb, "0x%02X", val); return std::string("JC Mode ") + hb; })();
         case 37: return (val <= 0x01) ? "None / Off" : "Front Fog Lights Active";
         case 47: return (val <= 0x01) ? "None / Off" : "Rain Sensor (RSM) Active";
         case 48: return (val <= 0x01) ? "None / Off" : "Keyless Entry/Go Active";
@@ -2617,25 +3131,73 @@ static bool ValidateP1ByteUpdatesPolicy(const std::vector<std::pair<size_t, uint
 
 static bool SaveBinaryFileExact(const std::string& path, const std::vector<uint8_t>& bytes, std::string& outErr) {
     outErr.clear();
-    {
-        std::ofstream ofs(path, std::ios::binary | std::ios::trunc);
-        if (!ofs.is_open()) {
-            outErr = "Yedek dosyasi olusturulamadi: " + path;
+    HANDLE hFile = CreateFileA(path.c_str(), GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+                               FILE_ATTRIBUTE_NORMAL | FILE_FLAG_WRITE_THROUGH, NULL);
+    if (hFile == INVALID_HANDLE_VALUE) {
+        outErr = "Yedek dosyasi olusturulamadi: " + path + " (Err=" + std::to_string(GetLastError()) + ")";
+        return false;
+    }
+    size_t writtenTotal = 0;
+    while (writtenTotal < bytes.size()) {
+        size_t rem = bytes.size() - writtenTotal;
+        DWORD chunk = (rem > 1048576U) ? 1048576U : (DWORD)rem;
+        DWORD written = 0;
+        if (!WriteFile(hFile, bytes.data() + writtenTotal, chunk, &written, NULL) || written == 0) {
+            DWORD err = GetLastError();
+            CloseHandle(hFile);
+            outErr = "Yedek dosyasi yazma hatasi: " + path + " (Err=" + std::to_string(err) + ")";
             return false;
         }
-        if (!bytes.empty()) {
-            ofs.write((const char*)bytes.data(), (std::streamsize)bytes.size());
+        writtenTotal += (size_t)written;
+    }
+    if (!FlushFileBuffers(hFile)) {
+        DWORD err = GetLastError();
+        CloseHandle(hFile);
+        outErr = "Yedek dosyasi diske yazma (FlushFileBuffers) hatasi: " + path + " (Err=" + std::to_string(err) + ")";
+        return false;
+    }
+    LARGE_INTEGER fsz;
+    bool sizeOk = GetFileSizeEx(hFile, &fsz) && fsz.QuadPart == (LONGLONG)bytes.size();
+    CloseHandle(hFile);
+    if (!sizeOk) {
+        outErr = "Yedek dosyasi boyut dogrulamasi basarisiz: " + path;
+        return false;
+    }
+    return true;
+}
+
+static bool VerifySafeVehicleState_Locked(bool requireEngineOff, std::string& outErrCode, std::string& outErr) {
+    outErrCode.clear();
+    outErr.clear();
+    if (!g_vci.isConnected || g_vci.isSimulator || !g_vci.channelHsCan) return true;
+    auto queryPid = [&](uint8_t pid, std::vector<uint8_t>& rxOut) -> bool {
+        if (SendReceiveIsoTp_Locked(0x7E0, 0x7E8, { 0x01, pid }, rxOut, 150) &&
+            rxOut.size() >= 3 && rxOut[0] == 0x41 && rxOut[1] == pid) return true;
+        if (SendReceiveIsoTp_Locked(0x18DB33F1, 0x18DA0000, { 0x01, pid }, rxOut, 150) &&
+            rxOut.size() >= 3 && rxOut[0] == 0x41 && rxOut[1] == pid) return true;
+        if (SendReceiveIsoTp_Locked(0x7E0, 0x7E8, { 0x22, 0xF4, pid }, rxOut, 150) &&
+            rxOut.size() >= 4 && rxOut[0] == 0x62 && rxOut[1] == 0xF4 && rxOut[2] == pid) {
+            rxOut.erase(rxOut.begin() + 1); // normalize to [62, pid, A, B]
+            return true;
         }
-        ofs.flush();
-        if (!ofs.good()) {
-            outErr = "Yedek dosyasi yazma hatasi: " + path;
+        return false;
+    };
+    std::vector<uint8_t> rx;
+    if (queryPid(0x0D, rx) && rx.size() >= 3) {
+        unsigned int spd = (unsigned int)rx[2];
+        if (spd > 0) {
+            outErrCode = "VEHICLE_MOVING_LOCK";
+            outErr = "VEHICLE_MOVING_LOCK: Araç hızı " + std::to_string(spd) + " km/h (> 0). Güvenlik gereği araç tamamen durdurulmalıdır.";
             return false;
         }
     }
-    std::ifstream check(path, std::ios::binary | std::ios::ate);
-    if (!check.is_open() || (size_t)check.tellg() != bytes.size()) {
-        outErr = "Yedek dosyasi boyut dogrulamasi basarisiz: " + path;
-        return false;
+    if (requireEngineOff && queryPid(0x0C, rx) && rx.size() >= 4) {
+        unsigned int rpm = (((unsigned int)rx[2] << 8) | (unsigned int)rx[3]) / 4U;
+        if (rpm > 0) {
+            outErrCode = "ENGINE_RUNNING_LOCK";
+            outErr = "ENGINE_RUNNING_LOCK: Motor çalışıyor (" + std::to_string(rpm) + " RPM > 0). Motoru kapatıp kontağı Konum II'ye alın.";
+            return false;
+        }
     }
     return true;
 }
@@ -2645,11 +3207,13 @@ struct P1SblCleanupGuard {
     bool progModeEntered;
     bool sblStarted;
     bool cleaned;
+    bool resetSentOk;
 
     P1SblCleanupGuard()
-        : tempFilterId(0), progModeEntered(false), sblStarted(false), cleaned(false) {}
+        : tempFilterId(0), progModeEntered(false), sblStarted(false), cleaned(false), resetSentOk(true) {}
 
     void Begin() {
+        StopP2KLineRelayOpener_Locked();
         if (g_vci.PassThruStopPeriodicMsg) {
             if (g_vci.channelHsCan && g_vci.periodicHsKeepId) {
                 g_vci.PassThruStopPeriodicMsg(g_vci.channelHsCan, g_vci.periodicHsKeepId);
@@ -2678,27 +3242,49 @@ struct P1SblCleanupGuard {
         cleaned = true;
         if (g_vci.isConnected && !g_vci.isSimulator && g_vci.PassThruWriteMsgs && g_vci.channelHsCan) {
             if (progModeEntered) {
+                int okCount = 0;
                 if (sblStarted) {
                     const uint8_t exitSbl[8] = { 0x50, 0xC8, 0, 0, 0, 0, 0, 0 };
-                    PASSTHRU_MSG m;
-                    PackCanFrame(m, 0x000FFFFE, exitSbl, 8, g_vci.hsProtocol);
-                    unsigned long n = 1;
-                    g_vci.PassThruWriteMsgs(g_vci.channelHsCan, &m, &n, 100);
-                    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+                    for (int t = 0; t < 3; t++) {
+                        PASSTHRU_MSG m;
+                        PackCanFrame(m, 0x000FFFFE, exitSbl, 8, g_vci.hsProtocol);
+                        unsigned long n = 1;
+                        if (g_vci.PassThruWriteMsgs(g_vci.channelHsCan, &m, &n, 100) == STATUS_NOERROR) okCount++;
+                        std::this_thread::sleep_for(std::chrono::milliseconds(25));
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(250));
                 }
                 const uint8_t rst[8] = { 0xFF, 0xC8, 0, 0, 0, 0, 0, 0 };
-                for (int k = 0; k < 25; k++) {
-                    PASSTHRU_MSG mh;
-                    PackCanFrame(mh, 0x000FFFFE, rst, 8, g_vci.hsProtocol);
-                    unsigned long nh = 1;
-                    g_vci.PassThruWriteMsgs(g_vci.channelHsCan, &mh, &nh, 100);
-                    if (g_vci.hasMsCan && g_vci.channelMsCan) {
-                        PASSTHRU_MSG mm;
-                        PackCanFrame(mm, 0x000FFFFE, rst, 8, g_vci.msProtocol);
-                        unsigned long nm = 1;
-                        g_vci.PassThruWriteMsgs(g_vci.channelMsCan, &mm, &nm, 100);
+                auto sendBurst = [&]() -> int {
+                    int burstOk = 0;
+                    for (int k = 0; k < 25; k++) {
+                        PASSTHRU_MSG mh;
+                        PackCanFrame(mh, 0x000FFFFE, rst, 8, g_vci.hsProtocol);
+                        unsigned long nh = 1;
+                        if (g_vci.PassThruWriteMsgs(g_vci.channelHsCan, &mh, &nh, 100) == STATUS_NOERROR) burstOk++;
+                        if (g_vci.hasMsCan && g_vci.channelMsCan) {
+                            PASSTHRU_MSG mm;
+                            PackCanFrame(mm, 0x000FFFFE, rst, 8, g_vci.msProtocol);
+                            unsigned long nm = 1;
+                            if (g_vci.PassThruWriteMsgs(g_vci.channelMsCan, &mm, &nm, 100) == STATUS_NOERROR) burstOk++;
+                        }
+                        std::this_thread::sleep_for(std::chrono::milliseconds(100));
                     }
-                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                    return burstOk;
+                };
+                int bOk = sendBurst();
+                if (bOk == 0) {
+                    if (g_vci.PassThruIoctl) {
+                        g_vci.PassThruIoctl(g_vci.channelHsCan, CLEAR_TX_BUFFER, NULL, NULL);
+                        if (g_vci.hasMsCan && g_vci.channelMsCan) {
+                            g_vci.PassThruIoctl(g_vci.channelMsCan, CLEAR_TX_BUFFER, NULL, NULL);
+                        }
+                    }
+                    bOk = sendBurst();
+                }
+                resetSentOk = (okCount > 0 || bOk > 0);
+                if (!resetSentOk) {
+                    AppendSblJobLog("[UYARI] ProgMode çıkış/reset (0xFF 0xC8) gönderilemedi! Kontağı kapatıp 30 sn bekleyin / akü kutup başını sıfırlayın.", -1, "Reset Uyarısı");
                 }
             }
             if (tempFilterId != 0 && g_vci.PassThruStopMsgFilter) {
@@ -2721,8 +3307,9 @@ struct P1SblCleanupGuard {
     }
 };
 
-static bool TxPblSblDiag_Locked(unsigned long chan, unsigned long proto, const uint8_t* data8) {
+static bool TxPblSblDiag_Locked(unsigned long chan, unsigned long proto, const uint8_t* data8, bool allowEmergencyExit = false) {
     if (!chan || !g_vci.PassThruWriteMsgs) return false;
+    if (g_vci.readOnlySession && !allowEmergencyExit) return false;
     PASSTHRU_MSG m;
     PackCanFrame(m, 0x000FFFFE, data8, 8, proto);
     unsigned long n = 1;
@@ -2785,6 +3372,17 @@ static bool ExecuteP1Sector0CarConfigWrite_Locked(const std::vector<uint8_t>& pi
     if (!g_vci.isConnected || g_vci.isSimulator || !g_vci.channelHsCan) {
         outJsonResp = "{\"success\":false,\"error\":\"Araç veya J2534 donanımı bağlı değil. Fiziksel CEM 0x50 bağlantısı gereklidir.\"}";
         return false;
+    }
+    if (g_vci.readOnlySession) {
+        outJsonResp = "{\"success\":false,\"errorCode\":\"READ_ONLY_SESSION_LOCK\",\"readOnlySession\":true,\"error\":\"READ_ONLY_SESSION_LOCK: Oturum salt-okunur kilitli; Sector-0 yazma engellendi.\"}";
+        return false;
+    }
+    {
+        std::string stCode, stErr;
+        if (!VerifySafeVehicleState_Locked(true, stCode, stErr)) {
+            outJsonResp = "{\"success\":false,\"errorCode\":\"" + EscapeJson(stCode) + "\",\"error\":\"" + EscapeJson(stErr) + "\"}";
+            return false;
+        }
     }
     if (pinBytes.size() != 6) {
         outJsonResp = "{\"success\":false,\"error\":\"SECURITY_ACCESS_DENIED: Geçerli 6-byte (12 hex karakter) CEM PIN kodu girilmelidir.\"}";
@@ -2922,8 +3520,8 @@ static bool ExecuteP1Sector0CarConfigWrite_Locked(const std::vector<uint8_t>& pi
     char hwBuf[16];
     sprintf(hwBuf, "%02X%02X%02X%02X%02X%02X", rsp[2], rsp[3], rsp[4], rsp[5], rsp[6], rsp[7]);
     std::string hwNo(hwBuf);
-    if (hwNo != "000031254749" && hwNo != "000031296881" && hwNo != "000031327215") {
-        return failAbort("Desteklenmeyen P1 CEM donanım numarası (" + hwNo + "). Yalnızca doğrulanmış P1 CEM donanımları desteklenir.");
+    if (hwNo != "000031254749" && hwNo != "000031296881") {
+        return failAbort("Desteklenmeyen veya henüz doğrulanmamış P1 CEM donanım numarası (" + hwNo + "). Sector-0 yazma yalnızca doğrulanmış 31254749 / 31296881 CEM donanımlarında izinlidir.");
     }
 
     const uint8_t pblStartReq[8] = { 0x50, 0xC0, 0, 0, 0, 0, 0, 0 };
@@ -3005,7 +3603,9 @@ static bool ExecuteP1Sector0CarConfigWrite_Locked(const std::vector<uint8_t>& pi
     cleanupGuard.sblStarted = true;
     uint16_t partId = (uint16_t)(((uint16_t)rsp[3] << 8) | rsp[4]);
     if (partId != 0xC001 && partId != 0xC411) {
-        return failAbort("Beklenmeyen MCU PartID: 0x" + std::to_string(partId) + ".");
+        char pb[12];
+        sprintf(pb, "0x%04X", partId);
+        return failAbort(std::string("Beklenmeyen MCU PartID: ") + pb + ".");
     }
 
     // Configure 8 MHz Flash clock divider (0x2B -> 181.8 kHz, within 150..200 kHz spec)
@@ -3023,7 +3623,8 @@ static bool ExecuteP1Sector0CarConfigWrite_Locked(const std::vector<uint8_t>& pi
         return failAbort(dbg);
     }
 
-    // Helper: read 1024-byte PPAGE 0xFF Sector 0 (0x8000..0x83FF) with checksum check
+    // Helper: read 1024-byte PPAGE 0xFF Sector 0 (0x8000..0x83FF) filtered to SBL node CAN ID with checksum check
+    uint32_t sblRespCanId = rspCid;
     auto readSector0 = [&](std::vector<uint8_t>& out1024, std::string& errOut) -> bool {
         const size_t kLen = 1024;
         const size_t expectedPkts = (kLen + 4) / 5; // 205
@@ -3047,6 +3648,7 @@ static bool ExecuteP1Sector0CarConfigWrite_Locked(const std::vector<uint8_t>& pi
                         uint32_t rxId = ((uint32_t)rx[i].Data[0] << 24) | ((uint32_t)rx[i].Data[1] << 16) |
                                         ((uint32_t)rx[i].Data[2] << 8) | (uint32_t)rx[i].Data[3];
                         if (rxId == 0x000FFFFE) continue;
+                        if (sblRespCanId != 0 && rxId != sblRespCanId) continue;
                         const uint8_t* d = &rx[i].Data[4];
                         if (d[0] >= 0xA9 && d[0] <= 0xAD) {
                             size_t rxlen = (size_t)(d[0] - 0xA8);
@@ -3079,11 +3681,14 @@ static bool ExecuteP1Sector0CarConfigWrite_Locked(const std::vector<uint8_t>& pi
         return false;
     };
 
-    // Step 10: Read live 1 KB Sector 0 & cross-verify against live Normal-Mode B9FC + B9FB + unused FF guards
-    std::vector<uint8_t> origSector;
+    // Step 10: Read live 1 KB Sector 0 TWICE (must be identical) & cross-verify against live Normal-Mode B9FC + B9FB + unused FF guards
+    std::vector<uint8_t> origSector, origSector2;
     std::string ioErr;
     if (!readSector0(origSector, ioErr)) {
         return failAbort(ioErr);
+    }
+    if (!readSector0(origSector2, ioErr) || origSector != origSector2) {
+        return failAbort("Sektör 0 iki ardışık okumada birebir aynı sonuç vermedi; gürültülü veri yolu nedeniyle yazma iptal edildi.");
     }
     if (memcmp(&origSector[0x0100], liveB9FC.data(), 142) != 0) {
         return failAbort("Sektör 0 ($C100) içeriği canlı CarConfig (0xB9 0xFC) ile birebir eşleşmiyor! Güvenlik gereği yazma iptal edildi.");
@@ -3167,6 +3772,14 @@ static bool ExecuteP1Sector0CarConfigWrite_Locked(const std::vector<uint8_t>& pi
         outStageErr.clear();
         outWordsWritten = 0;
 
+        // Re-check VBATT right before destructive sector erase (0xF8)
+        double preEraseVolt = ReadHardwareBatteryVoltage_Locked();
+        if (preEraseVolt > 0.0 && preEraseVolt < 11.8) {
+            std::ostringstream ve;
+            ve << "VOLTAGE_SAFETY_LOCK: Silme öncesi akü voltajı düştü (" << std::fixed << std::setprecision(1) << preEraseVolt << "V < 11.8V); 0xF8 silme iptal edildi.";
+            outStageErr = ve.str();
+            return false;
+        }
         // Note: SBL responds to 0xF8 and 0xDA using even CAN ID 0x00000000; pass-all 29-bit filter is active.
         const uint8_t eraseReq[8] = { 0x50, 0xF8, 0x00, 0xFF, 0x80, 0x00, 0x00, 0x00 };
         DrainRxBufferOnChannel_Locked(g_vci.channelHsCan);
@@ -3208,11 +3821,12 @@ static bool ExecuteP1Sector0CarConfigWrite_Locked(const std::vector<uint8_t>& pi
             outWordsWritten++;
         }
 
-        if (!readSector0(outReadback, outStageErr)) {
+        std::vector<uint8_t> outReadback2;
+        if (!readSector0(outReadback, outStageErr) || !readSector0(outReadback2, outStageErr)) {
             return false;
         }
-        if (outReadback != target1024) {
-            outStageErr = "Yazma sonrası 1024-bayt Flash geri okuma doğrulaması uyuşmuyor!";
+        if (outReadback != target1024 || outReadback2 != target1024) {
+            outStageErr = "Yazma sonrası 2×1024-bayt Flash geri okuma doğrulaması uyuşmuyor!";
             return false;
         }
         return true;
@@ -3232,7 +3846,9 @@ static bool ExecuteP1Sector0CarConfigWrite_Locked(const std::vector<uint8_t>& pi
     }
 
     std::string verifiedPath = backupDir + "\\CEM_" + hwNo + "_Sector0_03C000_" + ts + "_VERIFIED.bin";
-    SaveBinaryFileExact(verifiedPath, readbackSector, ioErr);
+    if (!SaveBinaryFileExact(verifiedPath, readbackSector, ioErr)) {
+        AppendSblJobLog("[UYARI] Doğrulanmış Sector-0 yedeği diske yazılamadı: " + ioErr, -1, "Yedek Uyarısı");
+    }
     std::string afterSha256 = Sha256Hex(readbackSector.data(), readbackSector.size());
 
     // Step 14: Cleanly exit SBL -> Reset ECU -> Restore filters/keepalive -> Read Live 0xB9 0xFC to verify
@@ -3329,6 +3945,7 @@ struct SblHwProfile {
     std::string hwNo;
     std::string chipName;
     std::vector<uint16_t> expectedPartIds;
+    bool allowWrite;
 };
 
 struct SblChangedSector {
@@ -3412,7 +4029,7 @@ static bool GetSblChipProfile(const std::string& chipName, SblChipProfile& outCh
         outChip.flashRegions = { { 0xE0, 0x8000, 8, 16384 }, { 0xF0, 0x8000, 16, 16384 } };
         outChip.eepromTotalSize = 4096;
         outChip.eepromRegions = { { 0xFC, 0x0800, 3, 1024 }, { 0xFF, 0x0C00, 1, 1024 } };
-        outChip.allowFlashWrite = true;
+        outChip.allowFlashWrite = false;
         outChip.pblProtectedTailBytes = 2048;
         return true;
     }
@@ -3453,17 +4070,17 @@ static bool LookupSblHwProfile(const std::string& targetKey, const std::string& 
     std::string hw = hwNoRaw;
     std::transform(hw.begin(), hw.end(), hw.begin(), [](unsigned char c){ return (char)std::toupper(c); });
     static const SblHwProfile kTable[] = {
-        { "cem_hs", "000031254749", "MC9S12XDT256", { 0xC001, 0xC411 } },
-        { "cem_ls", "000031254749", "MC9S12XDT256", { 0xC001, 0xC411 } },
-        { "cem_hs", "000031296881", "MC9S12XDT256", { 0xC001, 0xC411 } },
-        { "cem_ls", "000031296881", "MC9S12XDT384", { 0xC411, 0xC001 } },
-        { "cem_hs", "000031327215", "MC9S12XDT384", { 0xC411 } },
-        { "cem_ls", "000031327215", "MC9S12XDT384", { 0xC411 } },
-        { "dim",    "000031296236", "MC9S12HZ256",  { 0x1403 } },
-        { "dim",    "000031296228", "MC9S12HZ256",  { 0x1403 } },
-        { "dim",    "000031296237", "MC9S12HZ256",  { 0x1403 } },
-        { "dim",    "000030669187", "MC9S12DG128B", { 0x0100 } },
-        { "ecm_hs", "000031211076", "MPC562_EDC16C34", { 0x3520, 0x3521, 0x3522, 0x3530 } }
+        { "cem_hs", "000031254749", "MC9S12XDT256", { 0xC001, 0xC411 }, true  },
+        { "cem_ls", "000031254749", "MC9S12XDT256", { 0xC001, 0xC411 }, true  },
+        { "cem_hs", "000031296881", "MC9S12XDT256", { 0xC001, 0xC411 }, true  },
+        { "cem_ls", "000031296881", "MC9S12XDT384", { 0xC411, 0xC001 }, false },
+        { "cem_hs", "000031327215", "MC9S12XDT384", { 0xC411 },         false },
+        { "cem_ls", "000031327215", "MC9S12XDT384", { 0xC411 },         false },
+        { "dim",    "000031296236", "MC9S12HZ256",  { 0x1403 },         true  },
+        { "dim",    "000031296228", "MC9S12HZ256",  { 0x1403 },         true  },
+        { "dim",    "000031296237", "MC9S12HZ256",  { 0x1403 },         true  },
+        { "dim",    "000030669187", "MC9S12DG128B", { 0x0100 },         true  },
+        { "ecm_hs", "000031211076", "MPC562_EDC16C34", { 0x3520, 0x3521, 0x3522, 0x3530 }, true }
     };
     for (size_t i = 0; i < sizeof(kTable) / sizeof(kTable[0]); i++) {
         if (kTable[i].targetKey == targetKey && kTable[i].hwNo == hw) {
@@ -3477,7 +4094,7 @@ static bool LookupSblHwProfile(const std::string& targetKey, const std::string& 
             if (!std::isxdigit((unsigned char)hw[i])) { allHex = false; break; }
         }
         if (allHex) {
-            outProf = { "ecm_hs", hw, "MPC562_EDC16C34", { 0x3520, 0x3521, 0x3522, 0x3530, 0x3610, 0x3620 } };
+            outProf = { "ecm_hs", hw, "MPC562_EDC16C34", { 0x3520, 0x3521, 0x3522, 0x3530, 0x3610, 0x3620 }, false };
             return true;
         }
     }
@@ -4038,6 +4655,13 @@ static bool ValidateSblDryRunImage(const std::string& targetKey,
                       " (!= 0xFE). MCU kilitlenme riskine karşı dosya reddedildi.\"}";
             return false;
         }
+        uint16_t resetVec = (uint16_t)(((uint16_t)data[data.size() - 2] << 8) | data[data.size() - 1]);
+        if (resetVec < 0xC000 || resetVec == 0xFFFF) {
+            char rvb[12]; sprintf(rvb, "0x%04X", resetVec);
+            outJson = std::string("{\"success\":false,\"errorCode\":\"INVALID_RESET_VECTOR\",\"error\":\"GÜVENLİK KİLİDİ: Geçersiz HCS12 Reset Vector ($FFFE) = ") +
+                      rvb + " (beklenen: 0xC000..0xFFFE). Bozuk veya boş imaj reddedildi.\"}";
+            return false;
+        }
     }
 
     SblChecksumReport cksRep;
@@ -4096,8 +4720,23 @@ static bool ValidateSblDryRunImage(const std::string& targetKey,
     }
 
     size_t nonFfBytes = 0;
+    size_t nonZeroBytes = 0;
     for (size_t i = 0; i < data.size(); i++) {
         if (data[i] != 0xFF) nonFfBytes++;
+        if (data[i] != 0x00) nonZeroBytes++;
+    }
+    if (isFlash && nonFfBytes < 16384U) {
+        outJson = "{\"success\":false,\"errorCode\":\"BLANK_OR_CORRUPT_IMAGE\",\"error\":\"GÜVENLİK KİLİDİ: Flash imajında çok az dolu veri var (" +
+                  std::to_string(nonFfBytes) + " B < 16384 B). Boş/bozuk imaj reddedildi.\"}";
+        return false;
+    }
+    if (!isFlash && (nonFfBytes == 0 || nonZeroBytes == 0)) {
+        outJson = "{\"success\":false,\"errorCode\":\"BLANK_OR_CORRUPT_IMAGE\",\"error\":\"GÜVENLİK KİLİDİ: EEPROM imajı tamamen 0xFF veya 0x00! Boş imaj yazılamaz.\"}";
+        return false;
+    }
+    if (targetKey == "dim" && !isFlash && !dimOdometerOk) {
+        outJson = "{\"success\":false,\"errorCode\":\"INVALID_DIM_EEPROM\",\"error\":\"GÜVENLİK KİLİDİ: DIM EEPROM dosyasında geçerli Volvo P1 kilometre kayıt yapısı bulunamadı; bozuk veya yabancı dosya reddedildi.\"}";
+        return false;
     }
     std::string sha256 = Sha256Hex(data.data(), data.size());
     std::string chipsJoined;
@@ -4146,11 +4785,15 @@ static void ScanBackupsDirRecursive(const std::string& baseDir,
     if (hFind == INVALID_HANDLE_VALUE) return;
     do {
         if (strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0) continue;
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) continue;
+        if (IsReservedDosDeviceStem(fd.cFileName)) continue;
         std::string childRel = relPrefix.empty() ? std::string(fd.cFileName) : (relPrefix + "/" + fd.cFileName);
         std::string childFull = baseDir + "\\" + fd.cFileName;
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
             ScanBackupsDirRecursive(childFull, childRel, depth + 1, outList);
         } else {
+            uint64_t fsize64 = (((uint64_t)fd.nFileSizeHigh) << 32) | (uint64_t)fd.nFileSizeLow;
+            if (fsize64 == 0 || fsize64 > 16ULL * 1024ULL * 1024ULL) continue;
             std::string fnLower = fd.cFileName;
             std::transform(fnLower.begin(), fnLower.end(), fnLower.begin(), [](unsigned char c){ return (char)std::tolower(c); });
             if (fnLower.size() > 4 &&
@@ -4165,8 +4808,7 @@ static void ScanBackupsDirRecursive(const std::string& baseDir,
                             (int)st.wHour, (int)st.wMinute, (int)st.wSecond);
                 }
                 uint64_t sortTime = (((uint64_t)fd.ftLastWriteTime.dwHighDateTime) << 32) | (uint64_t)fd.ftLastWriteTime.dwLowDateTime;
-                size_t fsize = (size_t)fd.nFileSizeLow;
-                outList.push_back({ childRel, fd.cFileName, fsize, modBuf, sortTime });
+                outList.push_back({ childRel, fd.cFileName, (size_t)fsize64, modBuf, sortTime });
                 if (outList.size() >= 250) break;
             }
         }
@@ -4182,7 +4824,7 @@ static bool ValidateBackupRelPath(const std::string& rawInput,
     outFullPath.clear();
     outErr.clear();
 
-    std::string s = UnescapeJsonString(rawInput);
+    std::string s = rawInput;
     if (s.empty()) {
         outErr = "Dosya yolu boş.";
         return false;
@@ -4204,8 +4846,8 @@ static bool ValidateBackupRelPath(const std::string& rawInput,
     while (start <= s.size()) {
         size_t slash = s.find('/', start);
         std::string seg = (slash == std::string::npos) ? s.substr(start) : s.substr(start, slash - start);
-        if (seg.empty() || seg == "." || seg == "..") {
-            outErr = "Yol geçişi (path traversal) engellendi.";
+        if (seg.empty() || seg == "." || seg == ".." || IsReservedDosDeviceStem(seg)) {
+            outErr = "Yol geçişi (path traversal) veya ayrılmış Windows cihaz adı engellendi.";
             return false;
         }
         parts.push_back(seg);
@@ -4227,12 +4869,20 @@ static bool ValidateBackupRelPath(const std::string& rawInput,
         outNormRel += parts[i];
         winRel += parts[i];
     }
-    outFullPath = GetBackupsRootDir() + "\\" + winRel;
-    DWORD attr = GetFileAttributesA(outFullPath.c_str());
-    if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY)) {
-        outErr = "Yedek dosyası bulunamadı: " + outNormRel;
+    std::string rootDir = GetBackupsRootDir();
+    std::string candidate = rootDir + "\\" + winRel;
+    DWORD attr = GetFileAttributesA(candidate.c_str());
+    if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY) || (attr & FILE_ATTRIBUTE_REPARSE_POINT)) {
+        outErr = "Yedek dosyası bulunamadı veya symlink/reparse point: " + outNormRel;
         return false;
     }
+    std::string canonRoot = GetCanonicalFinalPath(rootDir);
+    std::string canonFile = GetCanonicalFinalPath(candidate);
+    if (canonRoot.empty() || canonFile.empty() || !IsPathStrictlyUnderRoot(canonRoot, canonFile)) {
+        outErr = "Yedek dosyası güvenli 'backups' dizini dışına çıkıyor.";
+        return false;
+    }
+    outFullPath = canonFile;
     return true;
 }
 
@@ -5531,22 +6181,24 @@ static bool SaveImportedBackupFile(const std::string& targetTag,
     std::string prefix = "IMPORT_" + targetTag + "_" + memTag + "_" + MakeTimestampString() + "_" + cleanStem;
     std::string fileName = prefix + ".bin";
     std::string fullPath = importDir + "\\" + fileName;
-    for (int idx = 1; idx <= 99; idx++) {
-        DWORD attr = GetFileAttributesA(fullPath.c_str());
-        if (attr == INVALID_FILE_ATTRIBUTES) break;
-        fileName = prefix + "_" + std::to_string(idx) + ".bin";
-        fullPath = importDir + "\\" + fileName;
+    bool slotFound = (GetFileAttributesA(fullPath.c_str()) == INVALID_FILE_ATTRIBUTES);
+    if (!slotFound) {
+        for (int idx = 1; idx <= 99; idx++) {
+            std::string tryName = prefix + "_" + std::to_string(idx) + ".bin";
+            std::string tryPath = importDir + "\\" + tryName;
+            if (GetFileAttributesA(tryPath.c_str()) == INVALID_FILE_ATTRIBUTES) {
+                fileName = tryName;
+                fullPath = tryPath;
+                slotFound = true;
+                break;
+            }
+        }
     }
-
-    std::ofstream ofs(fullPath, std::ios::binary);
-    if (!ofs.is_open()) {
-        outErr = "Dosya diske yazılamadı: " + fullPath;
+    if (!slotFound) {
+        outErr = "Aynı saniye içinde boş yedek dosya yuvası (_1.._99) kalmadı; lütfen tekrar deneyin.";
         return false;
     }
-    ofs.write((const char*)data.data(), (std::streamsize)data.size());
-    ofs.close();
-    if (ofs.fail()) {
-        outErr = "Dosya yazma doğrulama hatası: " + fullPath;
+    if (!SaveBinaryFileExact(fullPath, data, outErr)) {
         return false;
     }
 
@@ -5942,12 +6594,14 @@ struct MultiBusSblCleanupGuard {
     bool progModeEntered;
     bool sblStarted;
     bool cleaned;
+    bool resetSentOk;
 
     MultiBusSblCleanupGuard(unsigned long chan, unsigned long proto, uint8_t ecuId)
         : targetChan(chan), targetProto(proto), targetEcuId(ecuId),
-          tempFilterHsId(0), tempFilterMsId(0), progModeEntered(false), sblStarted(false), cleaned(false) {}
+          tempFilterHsId(0), tempFilterMsId(0), progModeEntered(false), sblStarted(false), cleaned(false), resetSentOk(true) {}
 
     void Begin() {
+        StopP2KLineRelayOpener_Locked();
         if (g_vci.PassThruStopPeriodicMsg) {
             if (g_vci.channelHsCan && g_vci.periodicHsKeepId) {
                 g_vci.PassThruStopPeriodicMsg(g_vci.channelHsCan, g_vci.periodicHsKeepId);
@@ -5988,27 +6642,49 @@ struct MultiBusSblCleanupGuard {
         cleaned = true;
         if (g_vci.isConnected && !g_vci.isSimulator && g_vci.PassThruWriteMsgs && g_vci.channelHsCan) {
             if (progModeEntered) {
+                int okExit = 0;
                 if (sblStarted && targetChan) {
                     const uint8_t exitSbl[8] = { targetEcuId, 0xC8, 0, 0, 0, 0, 0, 0 };
-                    PASSTHRU_MSG m;
-                    PackCanFrame(m, 0x000FFFFE, exitSbl, 8, targetProto);
-                    unsigned long n = 1;
-                    g_vci.PassThruWriteMsgs(targetChan, &m, &n, 100);
-                    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+                    for (int t = 0; t < 3; t++) {
+                        PASSTHRU_MSG m;
+                        PackCanFrame(m, 0x000FFFFE, exitSbl, 8, targetProto);
+                        unsigned long n = 1;
+                        if (g_vci.PassThruWriteMsgs(targetChan, &m, &n, 100) == STATUS_NOERROR) okExit++;
+                        std::this_thread::sleep_for(std::chrono::milliseconds(25));
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(250));
                 }
                 const uint8_t rst[8] = { 0xFF, 0xC8, 0, 0, 0, 0, 0, 0 };
-                for (int k = 0; k < 25; k++) {
-                    PASSTHRU_MSG mh;
-                    PackCanFrame(mh, 0x000FFFFE, rst, 8, g_vci.hsProtocol);
-                    unsigned long nh = 1;
-                    g_vci.PassThruWriteMsgs(g_vci.channelHsCan, &mh, &nh, 100);
-                    if (g_vci.hasMsCan && g_vci.channelMsCan) {
-                        PASSTHRU_MSG mm;
-                        PackCanFrame(mm, 0x000FFFFE, rst, 8, g_vci.msProtocol);
-                        unsigned long nm = 1;
-                        g_vci.PassThruWriteMsgs(g_vci.channelMsCan, &mm, &nm, 100);
+                auto sendBurst = [&]() -> int {
+                    int burstOk = 0;
+                    for (int k = 0; k < 25; k++) {
+                        PASSTHRU_MSG mh;
+                        PackCanFrame(mh, 0x000FFFFE, rst, 8, g_vci.hsProtocol);
+                        unsigned long nh = 1;
+                        if (g_vci.PassThruWriteMsgs(g_vci.channelHsCan, &mh, &nh, 100) == STATUS_NOERROR) burstOk++;
+                        if (g_vci.hasMsCan && g_vci.channelMsCan) {
+                            PASSTHRU_MSG mm;
+                            PackCanFrame(mm, 0x000FFFFE, rst, 8, g_vci.msProtocol);
+                            unsigned long nm = 1;
+                            if (g_vci.PassThruWriteMsgs(g_vci.channelMsCan, &mm, &nm, 100) == STATUS_NOERROR) burstOk++;
+                        }
+                        std::this_thread::sleep_for(std::chrono::milliseconds(100));
                     }
-                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                    return burstOk;
+                };
+                int bOk = sendBurst();
+                if (bOk == 0) {
+                    if (g_vci.PassThruIoctl) {
+                        g_vci.PassThruIoctl(g_vci.channelHsCan, CLEAR_TX_BUFFER, NULL, NULL);
+                        if (g_vci.hasMsCan && g_vci.channelMsCan) {
+                            g_vci.PassThruIoctl(g_vci.channelMsCan, CLEAR_TX_BUFFER, NULL, NULL);
+                        }
+                    }
+                    bOk = sendBurst();
+                }
+                resetSentOk = (okExit > 0 || bOk > 0);
+                if (!resetSentOk) {
+                    AppendSblJobLog("[UYARI] ProgMode çıkış/reset (0xFF 0xC8) gönderilemedi! Kontağı kapatıp 30 sn bekleyin / akü kutup başını sıfırlayın.", -1, "Reset Uyarısı");
                 }
             }
             if (tempFilterHsId != 0 && g_vci.PassThruStopMsgFilter && g_vci.channelHsCan) {
@@ -6143,6 +6819,22 @@ static bool EnterDualCanProgMode_Locked(unsigned long targetChan,
                                         int progStartPct,
                                         MultiBusSblCleanupGuard& cleanupGuard,
                                         std::string& outErr) {
+    {
+        std::string stCode, stErr;
+        if (!VerifySafeVehicleState_Locked(true, stCode, stErr)) {
+            outErr = stErr;
+            return false;
+        }
+    }
+    double preVolt = ReadHardwareBatteryVoltage_Locked();
+    if (preVolt > 0.0 && preVolt < 11.8) {
+        std::ostringstream ve;
+        ve << "VOLTAGE_SAFETY_LOCK: Ölçülen akü voltajı " << std::fixed << std::setprecision(1) << preVolt
+           << "V (< 11.8V); Programlama Modu (0xFF 0x86) engellendi.";
+        outErr = ve.str();
+        return false;
+    }
+
     cleanupGuard.Begin();
     cleanupGuard.progModeEntered = true;
 
@@ -6243,25 +6935,6 @@ static bool SblSessionOpen_Locked(const SblEcuTargetSpec& spec,
     std::string seenSummary;
     uint8_t ecuId = spec.ecuId;
 
-    if (spec.needsPin) {
-        if (pinBytes.size() != 6) {
-            outErr = "SECURITY_ACCESS_DENIED: CEM 0x50 için 6-byte (12 hex) PIN gereklidir.";
-            return false;
-        }
-        AppendSblJobLog("[PIN] CEM 0x50 PBL PIN doğrulanıyor (0xBE -> 0xB9)...", progStartPct + 3, "PIN Doğrulama");
-        uint8_t pinReq[8] = { ecuId, 0xBE, pinBytes[0], pinBytes[1], pinBytes[2], pinBytes[3], pinBytes[4], pinBytes[5] };
-        DrainRxBufferOnChannel_Locked(chan);
-        if (!TxPblSblDiag_Locked(chan, proto, pinReq) ||
-            !WaitPblSblFrameOnChan_Locked(chan, [ecuId](uint32_t, const uint8_t* d){ return d[0] == ecuId && d[1] == 0xB9; }, rsp, rspCid, 2000, seenSummary)) {
-            outErr = "ECU PBL PIN doğrulama yanıtı alınamadı (0xBE -> 0xB9)" + (seenSummary.empty() ? "." : (" [" + seenSummary + "]."));
-            return false;
-        }
-        if (rsp[2] != 0x00) {
-            outErr = "SECURITY_ACCESS_DENIED: CEM 0x50 PIN kodunu reddetti (0xB9 != 0x00).";
-            return false;
-        }
-    }
-
     const uint8_t hwReq[8] = { ecuId, 0x88, 0, 0, 0, 0, 0, 0 };
     DrainRxBufferOnChannel_Locked(chan);
     if (!TxPblSblDiag_Locked(chan, proto, hwReq) ||
@@ -6280,7 +6953,30 @@ static bool SblSessionOpen_Locked(const SblEcuTargetSpec& spec,
         outErr = "Tanımsız MCU profili: " + outInfo.hwProfile.chipName;
         return false;
     }
+    if (configureWriteClock && !outInfo.hwProfile.allowWrite) {
+        outErr = "READ_ONLY_HW_PROFILE: Donanım (" + outInfo.hwNo + " · " + outInfo.chip.name + ") henüz canlı yazma için doğrulanmadı; PIN açılmadan çıkılıyor.";
+        return false;
+    }
     AppendSblJobLog("[ID] HW=" + outInfo.hwNo + " · MCU=" + outInfo.chip.name, progStartPct + 5, "PBL Kimlik");
+
+    if (spec.needsPin) {
+        if (pinBytes.size() != 6) {
+            outErr = "SECURITY_ACCESS_DENIED: CEM 0x50 için 6-byte (12 hex) PIN gereklidir.";
+            return false;
+        }
+        AppendSblJobLog("[PIN] CEM 0x50 PBL PIN doğrulanıyor (0xBE -> 0xB9)...", progStartPct + 6, "PIN Doğrulama");
+        uint8_t pinReq[8] = { ecuId, 0xBE, pinBytes[0], pinBytes[1], pinBytes[2], pinBytes[3], pinBytes[4], pinBytes[5] };
+        DrainRxBufferOnChannel_Locked(chan);
+        if (!TxPblSblDiag_Locked(chan, proto, pinReq) ||
+            !WaitPblSblFrameOnChan_Locked(chan, [ecuId](uint32_t, const uint8_t* d){ return d[0] == ecuId && d[1] == 0xB9; }, rsp, rspCid, 2000, seenSummary)) {
+            outErr = "ECU PBL PIN doğrulama yanıtı alınamadı (0xBE -> 0xB9)" + (seenSummary.empty() ? "." : (" [" + seenSummary + "]."));
+            return false;
+        }
+        if (rsp[2] != 0x00) {
+            outErr = "SECURITY_ACCESS_DENIED: CEM 0x50 PIN kodunu reddetti (0xB9 != 0x00).";
+            return false;
+        }
+    }
 
     const uint8_t pblStartReq[8] = { ecuId, 0xC0, 0, 0, 0, 0, 0, 0 };
     DrainRxBufferOnChannel_Locked(chan);
@@ -7199,6 +7895,12 @@ static bool EcmExecuteWrite_Locked(const SblEcuTargetSpec& spec,
         cleanupGuard.Cleanup();
         return false;
     }
+    if (!info.hwProfile.allowWrite) {
+        outErrCode = "READ_ONLY_HW_PROFILE";
+        outErr = "READ_ONLY_HW_PROFILE: Bu ECM donanımı (" + info.hwNo + ") henüz canlı yazma için doğrulanmadı; yalnızca okuma izinlidir.";
+        cleanupGuard.Cleanup();
+        return false;
+    }
 
     EcmCfiGeometry geo;
     if (!EcmQueryCfiAndGeometry_Locked(chan, proto, activeId, geo, outErr) || !geo.valid) {
@@ -7225,13 +7927,22 @@ static bool EcmExecuteWrite_Locked(const SblEcuTargetSpec& spec,
         AppendSblJobLog(lmsg, 24, "Mevcut ECU Kimlik");
     }
 
-    // Verify uploaded image belongs to the exact same Bosch software family (1037503149P403850_ @ +0x10)
+    // Verify uploaded image belongs to the exact same Bosch software family (full 18-char 1037... @ +0x10)
     const uint8_t* upCalHdr = (memKind == "cal") ? &uploadedData[0] : &uploadedData[0x001C0000U];
-    if (memcmp(&liveCalHdr[0x10], &upCalHdr[0x10], 10) != 0) {
+    if (memcmp(&liveCalHdr[0x10], &upCalHdr[0x10], 18) != 0) {
         outErrCode = "SW_FAMILY_MISMATCH";
-        outErr = "SW_FAMILY_MISMATCH: Canlı ECM yazılım ailesi (1037...) ile yüklenen dosya uyuşmuyor; yazma durduruldu!";
+        outErr = "SW_FAMILY_MISMATCH: Canlı ECM yazılım kimliği (18 bayt @ +0x10) ile yüklenen dosya uyuşmuyor; yazma durduruldu!";
         cleanupGuard.Cleanup();
         return false;
+    }
+    if (memKind == "flash") {
+        Edc16ImageInfo upInfo = AnalyzeEdc16FlashImage(uploadedData);
+        if (!upInfo.hwNo.empty() && upInfo.hwNo != info.hwNo) {
+            outErrCode = "CROSS_HW_MISMATCH";
+            outErr = "CROSS_HW_MISMATCH: 2 MB ECM imajı donanım numarası (" + upInfo.hwNo + ") canlı ECU (" + info.hwNo + ") ile uyuşmuyor!";
+            cleanupGuard.Cleanup();
+            return false;
+        }
     }
 
     uint32_t scopeStart = (memKind == "cal") ? 0x001C0000U : 0x00040000U;
@@ -7281,6 +7992,11 @@ static bool EcmExecuteWrite_Locked(const SblEcuTargetSpec& spec,
     }
 
     std::vector<uint8_t> beforeFull = fastRefVerified ? fastRef : std::vector<uint8_t>();
+    std::vector<uint8_t> beforeCal256;
+    if (memKind == "cal" && !fastRefVerified) {
+        beforeCal256.assign(262144U, 0xFF);
+    }
+    size_t calReadCovered = 0;
     for (size_t i = 0; i < candidateSpans.size(); i++) {
         uint32_t sa = candidateSpans[i].addr;
         uint32_t sz = candidateSpans[i].size;
@@ -7295,10 +8011,28 @@ static bool EcmExecuteWrite_Locked(const SblEcuTargetSpec& spec,
         if (beforeFull.size() == 2097152U) {
             memcpy(&beforeFull[sa], liveSec.data(), sz);
         }
+        if (beforeCal256.size() == 262144U && sa >= 0x001C0000U && sa + sz <= 0x00200000U) {
+            memcpy(&beforeCal256[sa - 0x001C0000U], liveSec.data(), sz);
+            calReadCovered += sz;
+        }
         const uint8_t* upPtr = (memKind == "cal") ? &uploadedData[sa - 0x001C0000U] : &uploadedData[sa];
         size_t diffs = 0;
         for (uint32_t k = 0; k < sz; k++) {
-            if (liveSec[k] != upPtr[k]) diffs++;
+            if (liveSec[k] != upPtr[k]) {
+                uint32_t absAddr = sa + k;
+                if ((absAddr >= 0x00100000U && absAddr <= 0x001BFFFFU) ||
+                    (absAddr >= 0x001FE000U && absAddr <= 0x001FFFFFU)) {
+                    char eb[160];
+                    snprintf(eb, sizeof(eb),
+                             "UNVERIFIED_EDC16_ZONE_LOCK: Doğrulanmamış/korumalı EDC16 bölgesinde (0x%06X) fark tespit edildi; yazma iptal edildi.",
+                             absAddr);
+                    outErrCode = "UNVERIFIED_EDC16_ZONE_LOCK";
+                    outErr = eb;
+                    cleanupGuard.Cleanup();
+                    return false;
+                }
+                diffs++;
+            }
         }
         if (diffs > 0) {
             TouchedEcmSector ts;
@@ -7311,13 +8045,20 @@ static bool EcmExecuteWrite_Locked(const SblEcuTargetSpec& spec,
         }
     }
 
-    // Save mandatory live pre-write backup of touched sectors (or full 2MB reconstructed image when fastRef matched)
+    // Save mandatory live pre-write backup of touched sectors (or full 2MB / directly flashable CAL256K image)
     std::string tsStr = MakeTimestampString();
     char nodeHex[8]; sprintf(nodeHex, "0x%02X", activeId);
     std::string beforeName, beforeRel;
     if (beforeFull.size() == 2097152U) {
         beforeName = "ECM_EDC16_" + std::string(nodeHex) + "_" + info.hwNo + "_FLASH_" + tsStr + "_BEFORE.bin";
         if (!SaveBinaryFileExact(backupDir + "\\" + beforeName, beforeFull, outErr)) {
+            cleanupGuard.Cleanup();
+            return false;
+        }
+        beforeRel = "ecu_sbl_backups/" + beforeName;
+    } else if (beforeCal256.size() == 262144U && calReadCovered == 262144U) {
+        beforeName = "ECM_EDC16_" + std::string(nodeHex) + "_" + info.hwNo + "_CAL256K_" + tsStr + "_BEFORE.bin";
+        if (!SaveBinaryFileExact(backupDir + "\\" + beforeName, beforeCal256, outErr)) {
             cleanupGuard.Cleanup();
             return false;
         }
@@ -7358,8 +8099,8 @@ static bool EcmExecuteWrite_Locked(const SblEcuTargetSpec& spec,
     size_t totalDiffBytes = 0;
     for (size_t i = 0; i < plan.size(); i++) totalDiffBytes += plan[i].diffBytes;
     {
-        char pmsg[192];
-        sprintf(pmsg, "[PLAN-ECM] %u sektör değişecek (%u bayt fark) · BOOT+CBOOT (0x000000..0x03FFFF) %%100 KİLİTLİ · Yedek: %s",
+        char pmsg[320];
+        snprintf(pmsg, sizeof(pmsg), "[PLAN-ECM] %u sektör değişecek (%u bayt fark) · BOOT+CBOOT (0x000000..0x03FFFF) %%100 KİLİTLİ · Yedek: %s",
                 (unsigned)plan.size(), (unsigned)totalDiffBytes, beforeName.c_str());
         AppendSblJobLog(pmsg, 54, "ECM Yazma Planı");
     }
@@ -7368,6 +8109,14 @@ static bool EcmExecuteWrite_Locked(const SblEcuTargetSpec& spec,
     bool writeFailed = false;
     std::string failReason;
     for (size_t i = 0; i < plan.size(); i++) {
+        double preSecVolt = ReadHardwareBatteryVoltage_Locked();
+        if (preSecVolt > 0.0 && preSecVolt < 11.8) {
+            std::ostringstream ve;
+            ve << "VOLTAGE_SAFETY_LOCK: Silme öncesi akü voltajı düştü (" << std::fixed << std::setprecision(1) << preSecVolt << "V < 11.8V); sektör silme durduruldu.";
+            failReason = ve.str();
+            writeFailed = true;
+            break;
+        }
         int p0 = 55 + (int)((i * 38U) / plan.size());
         int p1 = 55 + (int)(((i + 1U) * 38U) / plan.size());
         char smsg[160];
@@ -7444,6 +8193,7 @@ static bool SblExecuteWrite_Locked(const SblEcuTargetSpec& spec,
                                    const std::string& fileName,
                                    bool allowUnmeasuredVoltage,
                                    bool autoFixChecksums,
+                                   bool allowPblMismatch,
                                    const std::string& fastRefRelPath,
                                    std::string& outResultJson,
                                    std::string& outErrCode,
@@ -7514,10 +8264,26 @@ static bool SblExecuteWrite_Locked(const SblEcuTargetSpec& spec,
         return false;
     }
 
+    if (!info.hwProfile.allowWrite) {
+        outErrCode = "READ_ONLY_HW_PROFILE";
+        outErr = "READ_ONLY_HW_PROFILE: Bu donanım (" + info.hwNo + " · " + info.chip.name + ") henüz canlı yazma için doğrulanmadı; yalnızca okuma izinlidir.";
+        cleanupGuard.Cleanup();
+        return false;
+    }
     if (isFlash && !info.chip.allowFlashWrite) {
         outErr = "Bu MCU (" + info.chip.name + ") için SBL Flash yazma güvenlik gereği kilitlidir; ECU belleğine dokunulmadan çıkılıyor.";
         cleanupGuard.Cleanup();
         return false;
+    }
+    if (isFlash && info.fprot != 0xFF) {
+        char fpb[96];
+        snprintf(fpb, sizeof(fpb), "FPROT_SAFETY_LOCK: Canlı FPROT=0x%02X (tam açık değil); korumalı kuyruk bölgesi dışında yazma reddedildi.", info.fprot);
+        if (info.fprot != 0xC7) {
+            outErrCode = "FPROT_SAFETY_LOCK";
+            outErr = fpb;
+            cleanupGuard.Cleanup();
+            return false;
+        }
     }
     size_t liveExpected = isFlash ? info.chip.flashTotalSize : info.chip.eepromTotalSize;
     if (uploadedData.size() != liveExpected) {
@@ -7571,6 +8337,28 @@ static bool SblExecuteWrite_Locked(const SblEcuTargetSpec& spec,
         AppendSblJobLog("[YEDEK] Zorunlu ön yedek kaydedildi: " + beforeName + " (SHA256: " + beforeSha.substr(0, 12) + "...)", 62, "Diff Hesaplama");
     }
 
+    // Verify FSEC on origData and DIM EEPROM HW tag against live ECU HW
+    if (isFlash && origData.size() > 0xF1 && origData[origData.size() - 0xF1] != 0xFE) {
+        char fb[12]; sprintf(fb, "0x%02X", origData[origData.size() - 0xF1]);
+        outErrCode = "FSEC_LOCK";
+        outErr = std::string("GÜVENLİK KİLİDİ: Referans/canlı ön yedekte FSEC=") + fb + " (!= 0xFE); yazma iptal edildi.";
+        cleanupGuard.Cleanup();
+        return false;
+    }
+    if (spec.key == "dim" && !isFlash && uploadedData.size() >= 0x07E6) {
+        char hbuf[16];
+        sprintf(hbuf, "%02X%02X%02X%02X%02X%02X",
+                uploadedData[0x07E0], uploadedData[0x07E1], uploadedData[0x07E2],
+                uploadedData[0x07E3], uploadedData[0x07E4], uploadedData[0x07E5]);
+        std::string dimFileHw(hbuf);
+        if (dimFileHw != "FFFFFFFFFFFF" && dimFileHw != "000000000000" && dimFileHw != info.hwNo) {
+            outErrCode = "CROSS_HW_MISMATCH";
+            outErr = "CROSS_HW_MISMATCH: DIM EEPROM dosyasındaki HW etiketi (" + dimFileHw + ") canlı DIM (" + info.hwNo + ") ile uyuşmuyor!";
+            cleanupGuard.Cleanup();
+            return false;
+        }
+    }
+
     std::vector<uint8_t> writeSource = uploadedData;
     if (autoFixChecksums) {
         SblChecksumReport cksRep;
@@ -7603,8 +8391,15 @@ static bool SblExecuteWrite_Locked(const SblEcuTargetSpec& spec,
     }
 
     if (pblDiffBytes > 0) {
+        if (!allowPblMismatch) {
+            outErrCode = "CROSS_HW_PBL_MISMATCH";
+            outErr = "CROSS_HW_PBL_MISMATCH: Yüklenen imajın son 2 KB PBL/vektör alanı canlı ECU ile " +
+                     std::to_string(pblDiffBytes) + " bayt farklı! Yanlış araç/sürüm imajı olabilir. Yazma engellendi (yalnızca aynı ECU için açık onay ile geçilebilir).";
+            cleanupGuard.Cleanup();
+            return false;
+        }
         AppendSblJobLog("[KORUMA] Son 2 KB PBL/vektör alanında " + std::to_string(pblDiffBytes) +
-                        " bayt fark algılandı ve mevcut ECU içeriğiyle korundu!", 63, "PBL Koruma");
+                        " bayt fark algılandı ve kullanıcı onayıyla mevcut ECU içeriğiyle korundu!", 63, "PBL Koruma");
     }
 
     if (changedSectors.empty()) {
@@ -7631,7 +8426,27 @@ static bool SblExecuteWrite_Locked(const SblEcuTargetSpec& spec,
 
     if (usingFastRef) {
         AppendSblJobLog("[HIZLI-KONTROL] Yalnızca değişecek " + std::to_string(changedSectors.size()) +
-                        " sektör + son 2 KB PBL canlı ECU ile doğrulanıyor...", 60, "Canlı Sektör Kontrolü");
+                        " sektör + başlangıç/CarConfig + son 2 KB PBL canlı ECU ile doğrulanıyor...", 60, "Canlı Sektör Kontrolü");
+        // Always live-verify 0xE0:0x8000 and 0xFF:0x8400 (if Flash) to reject stale/wrong-car disk references
+        if (isFlash && !regions.empty()) {
+            std::vector<uint8_t> rbHead, rbCc;
+            std::string chkErr;
+            if (!SblReadChunk_Locked(chan, proto, ecuId, memType, 0xE0, 0x8000, 1024, rbHead, chkErr) ||
+                memcmp(rbHead.data(), &origData[0], 1024) != 0) {
+                outErr = "Hızlı yazma referansı canlı ECU 0xE0:0x8000 ile uyuşmuyor — tam ön yedek ile yazın.";
+                cleanupGuard.Cleanup();
+                return false;
+            }
+            if (origData.size() >= 0x03C800 && spec.key == "cem_hs") {
+                if (!SblReadChunk_Locked(chan, proto, ecuId, memType, 0xFF, 0x8400, 1024, rbCc, chkErr) ||
+                    memcmp(rbCc.data(), &origData[0x03C400], 1024) != 0) {
+                    outErr = "Hızlı yazma referansı canlı ECU 0xFF:0x8400 ile uyuşmuyor — tam ön yedek ile yazın.";
+                    cleanupGuard.Cleanup();
+                    return false;
+                }
+            }
+        }
+        std::vector<uint8_t> fastBeforeBundle;
         size_t flatOff = 0;
         for (size_t r = 0; r < regions.size(); r++) {
             const SblMemRegion& reg = regions[r];
@@ -7666,12 +8481,23 @@ static bool SblExecuteWrite_Locked(const SblEcuTargetSpec& spec,
                             cleanupGuard.Cleanup();
                             return false;
                         }
+                        fastBeforeBundle.insert(fastBeforeBundle.end(), rb.begin(), rb.end());
                     }
                 }
                 flatOff += reg.pageSize;
             }
         }
-        AppendSblJobLog("[HIZLI-KONTROL] Tüm hedef sektörler ve 2 KB PBL canlı ECU ile %100 eşleşti!", 64, "Diff Hazır");
+        // Save mandatory timestamped *_BEFORE.bin copy even when fastRef matched
+        std::string fastBeforeName = spec.fileTag + "_" + info.hwNo + "_" + memUpper + "_" + ts + "_BEFORE.bin";
+        std::string fastBeforePath = backupDir + "\\" + fastBeforeName;
+        std::string fbErr;
+        if (!SaveBinaryFileExact(fastBeforePath, origData, fbErr)) {
+            outErr = "Hızlı yazma öncesi zorunlu *_BEFORE.bin kaydedilemedi: " + fbErr;
+            cleanupGuard.Cleanup();
+            return false;
+        }
+        beforeRelJson = "ecu_sbl_backups/" + fastBeforeName;
+        AppendSblJobLog("[HIZLI-KONTROL] Tüm hedef sektörler ve 2 KB PBL canlı ECU ile %100 eşleşti! Yedek: " + fastBeforeName, 64, "Diff Hazır");
     }
 
     AppendSblJobLog("[PLAN] Toplam " + std::to_string(changedSectors.size()) + " değişen " +
@@ -7690,6 +8516,13 @@ static bool SblExecuteWrite_Locked(const SblEcuTargetSpec& spec,
         size_t limit = (sectorLimit < changedSectors.size()) ? sectorLimit : changedSectors.size();
 
         for (size_t s = 0; s < limit; s++) {
+            double preSecVolt = ReadHardwareBatteryVoltage_Locked();
+            if (preSecVolt > 0.0 && preSecVolt < 11.8) {
+                std::ostringstream ve;
+                ve << "VOLTAGE_SAFETY_LOCK: Silme öncesi akü voltajı düştü (" << std::fixed << std::setprecision(1) << preSecVolt << "V < 11.8V); sektör silme durduruldu.";
+                stageErr = ve.str();
+                return false;
+            }
             const SblChangedSector& sec = changedSectors[s];
             uint8_t rsp[8] = {0};
             uint32_t rspCid = 0;
@@ -7841,6 +8674,14 @@ static bool SblExecuteWrite_Locked(const SblEcuTargetSpec& spec,
     return true;
 }
 
+static void LaunchSblWorkerThread(std::function<void()> fn) {
+    std::lock_guard<std::mutex> lk(g_sblWorkerMutex);
+    if (g_sblWorkerThread.joinable()) {
+        g_sblWorkerThread.join();
+    }
+    g_sblWorkerThread = std::thread(std::move(fn));
+}
+
 static bool StartSblProbeJob(const std::string& targetKey, const std::vector<uint8_t>& pinBytes, std::string& outErr) {
     SblEcuTargetSpec spec;
     if (!GetSblTargetSpec(targetKey, spec)) {
@@ -7866,7 +8707,7 @@ static bool StartSblProbeJob(const std::string& targetKey, const std::vector<uin
         g_sblJob.logs.push_back("[BAŞLAT] " + spec.displayName + " RAM-SBL canlılık testi (0xCC 0x00 0x00 salt-okunur)...");
     }
 
-    std::thread([spec, pinBytes, jobId]() {
+    LaunchSblWorkerThread([spec, pinBytes, jobId]() {
         struct SblBusyGuard { ~SblBusyGuard() { g_sblBusy.store(false); } } busyGuard;
         std::string err, resJson = "null";
         bool ok = false;
@@ -7955,7 +8796,7 @@ static bool StartSblProbeJob(const std::string& targetKey, const std::vector<uin
             g_sblJob.error = err;
             g_sblJob.resultJson = resJson;
         }
-    }).detach();
+    });
     return true;
 }
 
@@ -7998,7 +8839,7 @@ static bool StartSblReadJob(const std::string& targetKey, const std::string& mem
         g_sblJob.logs.push_back("[BAŞLAT] " + spec.displayName + " salt-okunur RAM-SBL okuma (" + memKind + ")...");
     }
 
-    std::thread([spec, memKind, pinBytes, jobId]() {
+    LaunchSblWorkerThread([spec, memKind, pinBytes, jobId]() {
         struct SblBusyGuard { ~SblBusyGuard() { g_sblBusy.store(false); } } busyGuard;
         std::string err, resJson = "null";
         bool ok = false;
@@ -8178,7 +9019,7 @@ static bool StartSblReadJob(const std::string& targetKey, const std::string& mem
             g_sblJob.error = err;
             g_sblJob.resultJson = resJson;
         }
-    }).detach();
+    });
     return true;
 }
 
@@ -8188,6 +9029,7 @@ static bool StartSblWriteJob(const std::string& targetKey, const std::string& me
                              const std::string& fileName,
                              bool allowUnmeasuredVoltage,
                              bool autoFixChecksums,
+                             bool allowPblMismatch,
                              const std::string& fastRefRelPath,
                              std::string& outErr) {
     SblEcuTargetSpec spec;
@@ -8224,13 +9066,13 @@ static bool StartSblWriteJob(const std::string& targetKey, const std::string& me
                                 std::to_string(uploadedData.size()) + " B)...");
     }
 
-    std::thread([spec, memKind, pinBytes, uploadedData, fileName, allowUnmeasuredVoltage, autoFixChecksums, fastRefRelPath, jobId]() {
+    LaunchSblWorkerThread([spec, memKind, pinBytes, uploadedData, fileName, allowUnmeasuredVoltage, autoFixChecksums, allowPblMismatch, fastRefRelPath, jobId]() {
         struct SblBusyGuard { ~SblBusyGuard() { g_sblBusy.store(false); } } busyGuard;
         std::string err, errCode, resJson = "null";
         bool ok = false;
         {
             std::lock_guard<std::mutex> vlock(g_vciMutex);
-            ok = SblExecuteWrite_Locked(spec, memKind, pinBytes, uploadedData, fileName, allowUnmeasuredVoltage, autoFixChecksums, fastRefRelPath, resJson, errCode, err);
+            ok = SblExecuteWrite_Locked(spec, memKind, pinBytes, uploadedData, fileName, allowUnmeasuredVoltage, autoFixChecksums, allowPblMismatch, fastRefRelPath, resJson, errCode, err);
             if (!ok) {
                 AppendSblJobLog("[HATA] " + err, -1, "Hata");
             }
@@ -8245,9 +9087,632 @@ static bool StartSblWriteJob(const std::string& targetKey, const std::string& me
             g_sblJob.errorCode = errCode;
             g_sblJob.resultJson = resJson;
         }
-    }).detach();
+    });
     return true;
 }
+
+// Separate GPL-3.0 Teensy 4.x VC1 serial host bridge (https://github.com/vtl/volvo-cem-cracker).
+static const char* CEM_CRACKER_UPSTREAM_COMMIT = "2d5de865d21094889a6c1c689797d5a636e909fc";
+static std::atomic<bool> g_cemCrackerBusy(false);
+static std::atomic<bool> g_cemCrackerStopRequested(false);
+
+struct CemCrackerState {
+    uint64_t jobId = 0;
+    bool running = false;
+    bool finished = false;
+    bool ok = false;
+    bool cancelRequested = false;
+    bool cancelled = false;
+    bool verified = false;
+    int progress = 0;
+    int position = -1;
+    int range = 0;
+    int samples = 0;
+    int brutePercent = -1;
+    int calcBytes = 0;
+    uint32_t partNumber = 0;
+    std::string port;
+    std::string stage;
+    std::string pin;
+    std::string error;
+    std::string errorCode;
+    std::vector<std::string> logs;
+    std::chrono::steady_clock::time_point startedAt;
+    uint64_t elapsedSeconds = 0;
+};
+
+struct CemCrackerIoState {
+    bool armed = false;
+    bool ready = false;
+    bool started = false;
+    bool exited = false;
+    bool fatal = false;
+    int calcBytes = 0;
+};
+
+struct CemCrackerEvent {
+    std::string name;
+    std::string pin;
+    std::string code;
+    uint32_t partNumber = 0;
+    uint32_t number = 0;
+    uint32_t secondNumber = 0;
+};
+
+static std::mutex g_cemCrackerMutex;
+static CemCrackerState g_cemCracker;
+
+static bool NormalizeCemCrackerPort(const std::string& input, std::string& normalized) {
+    normalized.clear();
+    if (input.size() < 4 || input.size() > 6) return false;
+    if ((input[0] != 'C' && input[0] != 'c') ||
+        (input[1] != 'O' && input[1] != 'o') ||
+        (input[2] != 'M' && input[2] != 'm')) return false;
+    unsigned long number = 0;
+    for (size_t i = 3; i < input.size(); i++) {
+        if (input[i] < '0' || input[i] > '9') return false;
+        number = number * 10 + (unsigned long)(input[i] - '0');
+    }
+    if (number < 1 || number > 256 || (input.size() > 4 && input[3] == '0')) return false;
+    normalized = "COM" + std::to_string(number);
+    return true;
+}
+
+static bool IsValidRecoveredCemPin(const std::string& pin) {
+    if (pin.size() != 17) return false;
+    for (size_t i = 0; i < pin.size(); i++) {
+        if ((i + 1) % 3 == 0) {
+            if (pin[i] != ' ') return false;
+        } else if (pin[i] < '0' || pin[i] > '9') {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool GetCemCrackerEventValue(const std::string& line, const std::string& key, std::string& value) {
+    size_t pos = 0;
+    while (pos < line.size()) {
+        while (pos < line.size() && line[pos] == ' ') pos++;
+        size_t end = line.find(' ', pos);
+        if (end == std::string::npos) end = line.size();
+        std::string token = line.substr(pos, end - pos);
+        std::string prefix = key + "=";
+        if (token.compare(0, prefix.size(), prefix) == 0) {
+            value = token.substr(prefix.size());
+            return !value.empty();
+        }
+        pos = end + 1;
+    }
+    return false;
+}
+
+static bool ParseCemCrackerUint(const std::string& text, uint32_t& value) {
+    if (text.empty() || text.size() > 10) return false;
+    for (char c : text) if (c < '0' || c > '9') return false;
+    unsigned long parsed = strtoul(text.c_str(), NULL, 10);
+    if (parsed > 0xFFFFFFFFUL) return false;
+    value = (uint32_t)parsed;
+    return true;
+}
+
+static bool ParseCemCrackerEvent(const std::string& line, CemCrackerEvent& event) {
+    if (line.compare(0, 5, "@VC1_") != 0) return false;
+    size_t end = line.find(' ');
+    std::string name = line.substr(5, end == std::string::npos ? std::string::npos : end - 5);
+    if (name.empty()) return false;
+    for (char c : name) if ((c < 'A' || c > 'Z') && c != '_') return false;
+    event.name = name;
+    std::string value;
+    if (name == "FOUND" || name == "VERIFIED") {
+        size_t pinPos = line.find(" pin=");
+        if (pinPos != std::string::npos) event.pin = line.substr(pinPos + 5);
+    }
+    if (GetCemCrackerEventValue(line, "code", value)) event.code = value;
+    if (GetCemCrackerEventValue(line, "pn", value)) ParseCemCrackerUint(value, event.partNumber);
+    if (name == "READY" && GetCemCrackerEventValue(line, "calc", value)) ParseCemCrackerUint(value, event.number);
+    if ((name == "PHASE" || name == "BYTE") && GetCemCrackerEventValue(line, "pos", value)) ParseCemCrackerUint(value, event.number);
+    if (name == "PHASE") {
+        if (GetCemCrackerEventValue(line, "range", value)) ParseCemCrackerUint(value, event.secondNumber);
+        if (GetCemCrackerEventValue(line, "samples", value)) ParseCemCrackerUint(value, event.partNumber);
+    }
+    if (name == "BRUTE" && GetCemCrackerEventValue(line, "percent", value)) ParseCemCrackerUint(value, event.number);
+    return true;
+}
+
+static void AppendCemCrackerLog(const std::string& message) {
+    if (message.empty()) return;
+    std::lock_guard<std::mutex> lock(g_cemCrackerMutex);
+    g_cemCracker.logs.push_back(message);
+    if (g_cemCracker.logs.size() > 120) {
+        g_cemCracker.logs.erase(g_cemCracker.logs.begin(), g_cemCracker.logs.begin() + (g_cemCracker.logs.size() - 120));
+    }
+}
+
+static void SetCemCrackerStage(const std::string& stage, int progress = -1) {
+    std::lock_guard<std::mutex> lock(g_cemCrackerMutex);
+    g_cemCracker.stage = stage;
+    if (progress >= 0) g_cemCracker.progress = (std::min)(100, progress);
+}
+
+static void SetCemCrackerError(const std::string& code, const std::string& message) {
+    {
+        std::lock_guard<std::mutex> lock(g_cemCrackerMutex);
+        g_cemCracker.errorCode = code;
+        g_cemCracker.error = message;
+        g_cemCracker.stage = message;
+    }
+    AppendCemCrackerLog("HATA [" + code + "]: " + message);
+}
+
+static std::string BuildCemCrackerStatusJson() {
+    CemCrackerState state;
+    {
+        std::lock_guard<std::mutex> lock(g_cemCrackerMutex);
+        state = g_cemCracker;
+    }
+    uint64_t elapsed = state.elapsedSeconds;
+    if (state.running) {
+        elapsed = (uint64_t)std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::steady_clock::now() - state.startedAt).count();
+    }
+    std::ostringstream ss;
+    ss << "{\"success\":true,\"jobId\":" << state.jobId
+       << ",\"running\":" << (state.running ? "true" : "false")
+       << ",\"finished\":" << (state.finished ? "true" : "false")
+       << ",\"ok\":" << (state.ok ? "true" : "false")
+       << ",\"cancelRequested\":" << (state.cancelRequested ? "true" : "false")
+       << ",\"cancelled\":" << (state.cancelled ? "true" : "false")
+       << ",\"verified\":" << (state.verified ? "true" : "false")
+       << ",\"progress\":" << state.progress
+       << ",\"position\":" << state.position
+       << ",\"range\":" << state.range
+       << ",\"samples\":" << state.samples
+       << ",\"brutePercent\":" << state.brutePercent
+       << ",\"calcBytes\":" << state.calcBytes
+       << ",\"partNumber\":" << state.partNumber
+       << ",\"elapsedSeconds\":" << elapsed
+       << ",\"port\":\"" << EscapeJson(state.port) << "\""
+       << ",\"stage\":\"" << EscapeJson(state.stage) << "\""
+       << ",\"pin\":\"" << EscapeJson(state.verified ? state.pin : "") << "\""
+       << ",\"error\":\"" << EscapeJson(state.error) << "\""
+       << ",\"errorCode\":\"" << EscapeJson(state.errorCode) << "\",\"logs\":[";
+    for (size_t i = 0; i < state.logs.size(); i++) {
+        if (i) ss << ",";
+        ss << "\"" << EscapeJson(state.logs[i]) << "\"";
+    }
+    ss << "]}";
+    return ss.str();
+}
+
+static std::string BuildCemCrackerPortsJson() {
+    std::set<std::string> ports;
+    std::vector<char> devices(32768, 0);
+    DWORD length = QueryDosDeviceA(NULL, devices.data(), (DWORD)devices.size());
+    if (length) {
+        size_t pos = 0;
+        while (pos < length && devices[pos]) {
+            std::string candidate(devices.data() + pos);
+            std::string port;
+            if (NormalizeCemCrackerPort(candidate, port)) ports.insert(port);
+            pos += candidate.size() + 1;
+        }
+    }
+    std::ostringstream ss;
+    ss << "{\"success\":true,\"ports\":[";
+    size_t index = 0;
+    for (const std::string& port : ports) {
+        if (index++) ss << ",";
+        ss << "\"" << port << "\"";
+    }
+    ss << "],\"protocol\":\"VC1\",\"source\":\"https://github.com/vtl/volvo-cem-cracker\""
+       << ",\"commit\":\"" << CEM_CRACKER_UPSTREAM_COMMIT << "\""
+       << ",\"license\":\"GPL-3.0-only\""
+       << ",\"firmware\":\"tools/cem_pin_cracker/generated/volvo_cem_cracker_host/volvo_cem_cracker_host.ino\""
+       << ",\"hardware\":\"Teensy 4.x + HS/MS-CAN transceivers; CAN-RX must also be connected to digital pin 2. J2534/DiCE alone is insufficient.\"}";
+    return ss.str();
+}
+
+static bool ShouldLogCemCrackerRawLine(const std::string& line) {
+    static const char* prefixes[] = {
+        "Profiling CEM", "1000 pins", "Calculating bytes", "Candidate PIN",
+        ": brute forcing bytes", "Part Number:", "CAN HS baud rate:",
+        "Initialization done", "Cracking aborted", "Resetting all ECUs",
+        "Unknown CEM part number", "PIN bytes to measure:"
+    };
+    for (const char* prefix : prefixes) {
+        if (line.compare(0, strlen(prefix), prefix) == 0) return true;
+    }
+    return line.find(": brute forcing bytes") != std::string::npos;
+}
+
+static void ProcessCemCrackerLine(const std::string& line, CemCrackerIoState& io) {
+    CemCrackerEvent event;
+    if (!ParseCemCrackerEvent(line, event)) {
+        if (ShouldLogCemCrackerRawLine(line)) AppendCemCrackerLog(line);
+        return;
+    }
+
+    if (event.name == "ARMED") {
+        io.armed = true;
+        SetCemCrackerStage("Teensy VC1 host kontrolü doğrulandı; CEM hazırlanıyor.", 5);
+        AppendCemCrackerLog("VC1 ARMED: host kontrollü mod etkin.");
+    } else if (event.name == "READY") {
+        if (event.partNumber == 0 || event.number < 1 || event.number > 4) {
+            io.fatal = true;
+            SetCemCrackerError("INVALID_READY", "Firmware geçersiz CEM/hesaplama bilgisi gönderdi.");
+            return;
+        }
+        io.ready = true;
+        io.calcBytes = (int)event.number;
+        {
+            std::lock_guard<std::mutex> lock(g_cemCrackerMutex);
+            g_cemCracker.partNumber = event.partNumber;
+            g_cemCracker.calcBytes = io.calcBytes;
+            g_cemCracker.progress = 10;
+            g_cemCracker.stage = "CEM hazır; START komutu gönderiliyor.";
+        }
+        AppendCemCrackerLog("CEM P/N " + std::to_string(event.partNumber) + " · hesaplanan bayt: " + std::to_string(event.number));
+    } else if (event.name == "STARTED") {
+        io.started = true;
+        SetCemCrackerStage("CEM yanıt hızı profilleniyor; PIN denemeleri başladı.", 12);
+    } else if (event.name == "PHASE") {
+        int position = (int)event.number;
+        int progress = 12;
+        {
+            std::lock_guard<std::mutex> lock(g_cemCrackerMutex);
+            g_cemCracker.position = position;
+            g_cemCracker.range = (int)event.secondNumber;
+            g_cemCracker.samples = (int)event.partNumber;
+            if (g_cemCracker.calcBytes > 0) progress = 12 + (int)(position * 58 / g_cemCracker.calcBytes);
+            g_cemCracker.progress = (std::min)(69, progress);
+            g_cemCracker.stage = "Zamanlama ölçümü: PIN bayt " + std::to_string(position + 1) +
+                                 ", aralık " + std::to_string(event.secondNumber) + ", örnek/değer " + std::to_string(event.partNumber);
+        }
+    } else if (event.name == "BYTE") {
+        AppendCemCrackerLog("Bayt " + std::to_string(event.number + 1) + " için aday seçildi; sonuç henüz doğrulanmadı.");
+    } else if (event.name == "BRUTE") {
+        int percent = (int)(std::min)(100U, event.number);
+        std::lock_guard<std::mutex> lock(g_cemCrackerMutex);
+        g_cemCracker.brutePercent = percent;
+        g_cemCracker.progress = 70 + percent * 28 / 100;
+        g_cemCracker.stage = "Kalan BCD baytları denetimli deneniyor: %" + std::to_string(percent);
+    } else if (event.name == "FOUND") {
+        SetCemCrackerStage("PIN adayı bulundu; CEM doğrulaması bekleniyor (henüz aktarılmadı).", 99);
+        AppendCemCrackerLog("Aday bulundu; PIN kutuları için ECU doğrulaması bekleniyor.");
+    } else if (event.name == "VERIFIED") {
+        if (!IsValidRecoveredCemPin(event.pin)) {
+            io.fatal = true;
+            SetCemCrackerError("INVALID_VERIFIED_PIN", "Doğrulama olayında geçerli altı BCD baytı yok; PIN reddedildi.");
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> lock(g_cemCrackerMutex);
+            g_cemCracker.verified = true;
+            g_cemCracker.pin = event.pin;
+            g_cemCracker.progress = 100;
+            g_cemCracker.stage = "PIN, CEM 0x50 B9 00 yanıtıyla doğrulandı; ECU çıkış reseti bekleniyor.";
+        }
+        AppendCemCrackerLog("PIN CEM tarafından doğrulandı: " + event.pin);
+    } else if (event.name == "NOT_FOUND") {
+        SetCemCrackerError("PIN_NOT_FOUND", "PIN bulunamadı; hiçbir aday PIN alanlarına aktarılmadı.");
+    } else if (event.name == "ABORT_REQUEST") {
+        SetCemCrackerStage("İptal firmware tarafından alındı; güvenli çıkış bekleniyor.");
+    } else if (event.name == "ABORTED") {
+        {
+            std::lock_guard<std::mutex> lock(g_cemCrackerMutex);
+            g_cemCracker.cancelled = true;
+            g_cemCracker.stage = "Tarama durduruldu; ECU programlama modundan çıkış reseti bekleniyor.";
+        }
+        AppendCemCrackerLog("Firmware taramanın durdurulduğunu onayladı.");
+    } else if (event.name == "EXITED") {
+        io.exited = true;
+        SetCemCrackerStage("Firmware ECU reset yayınını tamamladı; seri oturum kapatılıyor.");
+    } else if (event.name == "ERROR") {
+        io.fatal = true;
+        std::string message = "Teensy firmware hatası: " + event.code;
+        if (event.code == "UNKNOWN_CEM") message = "CEM parça numarası upstream tabloda yok; işlem başlatılmadı.";
+        else if (event.code == "VERIFICATION_FAILED") message = "Aday PIN CEM doğrulamasını geçemedi; PIN aktarılmadı.";
+        else if (event.code == "NO_CEM_RESPONSE") message = "CEM yanıt hızı ölçülemedi; CAN ve pin 2 bağlantısını kontrol edin.";
+        else if (event.code == "RESET_REQUIRED") message = "Teensy önceki oturumda kalmış. USB'yi ayırıp takın veya kartı resetleyip tekrar başlatın.";
+        else if (event.code == "NOT_READY") message = "Teensy henüz START için hazır değil.";
+        SetCemCrackerError(event.code.empty() ? "FIRMWARE_ERROR" : event.code, message);
+    }
+}
+
+static bool PumpCemCrackerSerial(HANDLE handle, std::string& pending, CemCrackerIoState& io, std::string& error) {
+    char buffer[512];
+    DWORD received = 0;
+    if (!ReadFile(handle, buffer, sizeof(buffer), &received, NULL)) {
+        DWORD code = GetLastError();
+        error = "Seri port okunamadı (Win32 " + std::to_string(code) + "). USB bağlantısını kontrol edin.";
+        return false;
+    }
+    if (received) pending.append(buffer, (size_t)received);
+    size_t newline;
+    while ((newline = pending.find('\n')) != std::string::npos) {
+        std::string line = pending.substr(0, newline);
+        pending.erase(0, newline + 1);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (!line.empty()) ProcessCemCrackerLine(line, io);
+    }
+    if (pending.size() > 4096) {
+        error = "Firmware satırı çok uzun veya VC1 protokolü bozuk.";
+        return false;
+    }
+    return true;
+}
+
+static bool WriteCemCrackerCommand(HANDLE handle, const std::string& command) {
+    DWORD written = 0;
+    return WriteFile(handle, command.data(), (DWORD)command.size(), &written, NULL) && written == command.size();
+}
+
+static void FinishCemCrackerJob(bool ecuExitConfirmed = false) {
+    {
+        std::lock_guard<std::mutex> lock(g_cemCrackerMutex);
+        g_cemCracker.running = false;
+        g_cemCracker.finished = true;
+        g_cemCracker.elapsedSeconds = (uint64_t)std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::steady_clock::now() - g_cemCracker.startedAt).count();
+        g_cemCracker.ok = g_cemCracker.verified && ecuExitConfirmed && !g_cemCracker.cancelled && g_cemCracker.error.empty();
+        if (!ecuExitConfirmed && g_cemCracker.error.empty()) {
+            g_cemCracker.errorCode = "EXIT_NOT_CONFIRMED";
+            g_cemCracker.error = g_cemCracker.verified
+                ? "PIN doğrulandı ancak firmware'in ECU reset çıkışı doğrulanamadı. Başka CAN işlemi başlatmadan aracın ECU durumunu kontrol edin."
+                : "İşlem sona erdi ancak firmware'in ECU reset çıkışı doğrulanamadı. Başka CAN işlemi başlatmadan aracın ECU durumunu kontrol edin.";
+            g_cemCracker.stage = g_cemCracker.error;
+        } else if (g_cemCracker.verified && g_cemCracker.error.empty()) {
+            g_cemCracker.stage = g_cemCracker.cancelled
+                ? "PIN doğrulanmıştı ancak işlem daha sonra iptal edildi."
+                : "PIN doğrulandı ve ECU reset çıkışı tamamlandı.";
+        } else if (g_cemCracker.verified) {
+            g_cemCracker.stage = "PIN CEM tarafından doğrulandı ancak oturum hatayla kapandı: " + g_cemCracker.error;
+        } else if (g_cemCracker.cancelled && g_cemCracker.error.empty()) {
+            g_cemCracker.errorCode = "CANCELLED";
+            g_cemCracker.error = "İşlem iptal edildi; firmware ECU reset çıkışını onayladı.";
+            g_cemCracker.stage = g_cemCracker.error;
+        } else if (g_cemCracker.error.empty()) {
+            g_cemCracker.errorCode = "INCOMPLETE";
+            g_cemCracker.error = "İşlem doğrulanmış PIN olmadan sona erdi.";
+            g_cemCracker.stage = g_cemCracker.error;
+        }
+    }
+    g_cemCrackerBusy.store(false);
+    g_cemCrackerStopRequested.store(false);
+}
+
+static void CemCrackerWorkerMain(std::string port) {
+    HANDLE serial = INVALID_HANDLE_VALUE;
+    CemCrackerIoState io;
+    std::string pending;
+    bool abortSent = false;
+    bool startSent = false;
+    bool finalizing = false;
+    std::chrono::steady_clock::time_point abortDeadline;
+    std::chrono::steady_clock::time_point readyDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(120);
+    std::chrono::steady_clock::time_point runDeadline = readyDeadline;
+    std::chrono::steady_clock::time_point lastArm = std::chrono::steady_clock::now() - std::chrono::seconds(1);
+    std::chrono::steady_clock::time_point armDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+
+    std::string device = "\\\\.\\" + port;
+    serial = CreateFileA(device.c_str(), GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+    if (serial == INVALID_HANDLE_VALUE) {
+        SetCemCrackerError("SERIAL_OPEN_FAILED", port + " açılamadı (Win32 " + std::to_string(GetLastError()) + "). Portu kullanan uygulamayı kapatın.");
+        FinishCemCrackerJob();
+        return;
+    }
+
+    DCB dcb = {};
+    dcb.DCBlength = sizeof(dcb);
+    COMMTIMEOUTS timeouts = {};
+    timeouts.ReadIntervalTimeout = 20;
+    timeouts.ReadTotalTimeoutConstant = 100;
+    timeouts.ReadTotalTimeoutMultiplier = 10;
+    timeouts.WriteTotalTimeoutConstant = 1000;
+    timeouts.WriteTotalTimeoutMultiplier = 10;
+    if (!GetCommState(serial, &dcb)) {
+        io.fatal = true;
+        SetCemCrackerError("SERIAL_CONFIG_FAILED", "Seri port ayarları okunamadı.");
+    } else {
+        dcb.BaudRate = CBR_115200;
+        dcb.ByteSize = 8;
+        dcb.Parity = NOPARITY;
+        dcb.StopBits = ONESTOPBIT;
+        dcb.fBinary = TRUE;
+        dcb.fOutxCtsFlow = FALSE;
+        dcb.fOutxDsrFlow = FALSE;
+        dcb.fDtrControl = DTR_CONTROL_DISABLE;
+        dcb.fRtsControl = RTS_CONTROL_DISABLE;
+        dcb.fOutX = FALSE;
+        dcb.fInX = FALSE;
+        if (!SetCommState(serial, &dcb) || !SetupComm(serial, 8192, 8192) || !SetCommTimeouts(serial, &timeouts)) {
+            io.fatal = true;
+            SetCemCrackerError("SERIAL_CONFIG_FAILED", port + " 115200 8N1 olarak yapılandırılamadı.");
+        }
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(g_cemCrackerMutex);
+        if (g_cemCracker.error.empty()) g_cemCracker.stage = port + " açıldı; VC1 ARMED yanıtı bekleniyor.";
+    }
+    PurgeComm(serial, PURGE_RXCLEAR | PURGE_TXCLEAR);
+
+    while (!io.exited) {
+        std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+        std::string serialError;
+        if (!PumpCemCrackerSerial(serial, pending, io, serialError)) {
+            SetCemCrackerError("SERIAL_READ_FAILED", serialError);
+            break;
+        }
+
+        now = std::chrono::steady_clock::now();
+        if (io.fatal && !finalizing) {
+            if (!WriteCemCrackerCommand(serial, "ABORT\n")) {
+                AppendCemCrackerLog("Firmware hatasından sonra ABORT komutu yazılamadı.");
+                SetCemCrackerError("EXIT_NOT_CONFIRMED", "Firmware hatası sonrası ECU reset çıkışı doğrulanamadı. Aracın ECU durumunu kontrol etmeden başka CAN işlemi başlatmayın.");
+                break;
+            }
+            abortSent = true;
+            finalizing = true;
+            abortDeadline = now + std::chrono::seconds(20);
+            AppendCemCrackerLog("Firmware hatası sonrası ABORT gönderildi; ECU reset çıkışı bekleniyor.");
+        }
+
+        if (g_cemCrackerStopRequested.load() && !abortSent) {
+            if (!WriteCemCrackerCommand(serial, "ABORT\n")) {
+                SetCemCrackerError("ABORT_WRITE_FAILED", "İptal komutu Teensy'ye yazılamadı; işlemin durduğu doğrulanamadı.");
+                break;
+            }
+            abortSent = true;
+            finalizing = true;
+            abortDeadline = now + std::chrono::seconds(20);
+            SetCemCrackerStage("ABORT gönderildi; firmware onayı ve ECU reset çıkışı bekleniyor.");
+        }
+
+        if (!finalizing) {
+            if (!io.armed) {
+                if (now >= armDeadline) {
+                    WriteCemCrackerCommand(serial, "ABORT\n");
+                    SetCemCrackerError("VC1_NOT_FOUND", "VC1 firmware yanıtı yok. Üretilen host sketch'ini yükleyin, kartı resetleyin ve başka seri terminali kapatın.");
+                    break;
+                }
+                if (now - lastArm >= std::chrono::milliseconds(250)) {
+                    if (!WriteCemCrackerCommand(serial, "PING\nARM\n")) {
+                        SetCemCrackerError("SERIAL_WRITE_FAILED", "ARM komutu seri porta yazılamadı.");
+                        break;
+                    }
+                    lastArm = now;
+                }
+            } else if (!io.ready) {
+                if (now >= readyDeadline) {
+                    WriteCemCrackerCommand(serial, "ABORT\n");
+                    SetCemCrackerError("CEM_DISCOVERY_TIMEOUT", "CEM parça numarası 120 saniyede okunamadı. HS/MS-CAN ve transceiver bağlantılarını kontrol edin.");
+                    finalizing = true;
+                    abortSent = true;
+                    abortDeadline = now + std::chrono::seconds(20);
+                }
+            } else if (io.calcBytes == 1 && !abortSent) {
+                WriteCemCrackerCommand(serial, "ABORT\n");
+                SetCemCrackerError("UNSUPPORTED_CALC_BYTES", "CALC_BYTES=1 host modunda desteklenmiyor; firmware'i CALC_BYTES=3 (veya pin 3 ile 2) için derleyin.");
+                finalizing = true;
+                abortSent = true;
+                abortDeadline = now + std::chrono::seconds(20);
+            } else if (io.calcBytes >= 2 && !startSent && !abortSent) {
+                if (!WriteCemCrackerCommand(serial, "START\n")) {
+                    SetCemCrackerError("START_WRITE_FAILED", "START komutu gönderilemedi; tarama başlatılmadı.");
+                    break;
+                }
+                startSent = true;
+                uint64_t limitSeconds = io.calcBytes == 2 ? 26ULL * 3600ULL : 3600ULL;
+                runDeadline = now + std::chrono::seconds(limitSeconds);
+                SetCemCrackerStage(io.calcBytes == 2
+                    ? "Tarama başlatıldı; iki bayt modu 18–20 saat veya daha uzun sürebilir."
+                    : "Tarama başlatıldı; tipik süre 10–20 dakikadır, garanti değildir.", 12);
+            } else if (startSent && now >= runDeadline) {
+                WriteCemCrackerCommand(serial, "ABORT\n");
+                SetCemCrackerError("OPERATION_TIMEOUT", "İşlem güvenli süre sınırını aştı; ABORT gönderildi ve çıkış onayı bekleniyor.");
+                finalizing = true;
+                abortSent = true;
+                abortDeadline = now + std::chrono::seconds(20);
+            }
+        }
+
+        if (finalizing && now >= abortDeadline) {
+            SetCemCrackerError("EXIT_NOT_CONFIRMED", "Firmware çıkış/reset onayı alınamadı. Aracın ECU durumunu kontrol etmeden başka CAN işlemi başlatmayın.");
+            break;
+        }
+    }
+
+    CloseHandle(serial);
+    if (!io.exited && g_cemCrackerStopRequested.load()) {
+        std::lock_guard<std::mutex> lock(g_cemCrackerMutex);
+        g_cemCracker.cancelled = true;
+        if (g_cemCracker.error.empty()) {
+            g_cemCracker.errorCode = "CANCEL_NOT_CONFIRMED";
+            g_cemCracker.error = "İptal istendi ancak firmware'in güvenli çıkışı doğrulanamadı.";
+            g_cemCracker.stage = g_cemCracker.error;
+        }
+    }
+    if (!io.exited) AppendCemCrackerLog("UYARI: @VC1_EXITED alınmadı; ECU reset çıkışı doğrulanamadı.");
+    FinishCemCrackerJob(io.exited);
+}
+
+static std::string StartCemCrackerJob(const std::string& body) {
+    if (!GetJsonBool(body, "confirm", false)) {
+        return "{\"success\":false,\"errorCode\":\"CONFIRMATION_REQUIRED\",\"error\":\"CAN programlama/reset yayınları ve J2534 oturumunun kapatılması için açık onay gereklidir.\"}";
+    }
+    {
+        std::lock_guard<std::mutex> vlk(g_vciMutex);
+        if (g_vci.readOnlySession) {
+            return "{\"success\":false,\"errorCode\":\"READ_ONLY_SESSION_LOCK\",\"readOnlySession\":true,\"error\":\"READ_ONLY_SESSION_LOCK: Salt-okunur oturumda PIN kurtarma başlatılamaz.\"}";
+        }
+    }
+    if (g_sblBusy.load()) {
+        return "{\"success\":false,\"errorCode\":\"SBL_BUSY\",\"error\":\"RAM-SBL işlemi sürerken PIN kurtarma başlatılamaz.\"}";
+    }
+    std::string port;
+    if (!NormalizeCemCrackerPort(GetJsonString(body, "port"), port)) {
+        return "{\"success\":false,\"errorCode\":\"INVALID_PORT\",\"error\":\"Yalnızca COM1..COM256 biçiminde bir Teensy seri portu seçin.\"}";
+    }
+    uint64_t jobId;
+    {
+        std::lock_guard<std::mutex> lock(g_cemCrackerMutex);
+        if (g_cemCracker.running || g_cemCrackerBusy.load()) {
+            return "{\"success\":false,\"errorCode\":\"CRACKER_BUSY\",\"error\":\"CEM PIN kurtarma işlemi zaten devam ediyor.\"}";
+        }
+        jobId = g_cemCracker.jobId + 1;
+        g_cemCracker = CemCrackerState();
+        g_cemCracker.jobId = jobId;
+        g_cemCracker.running = true;
+        g_cemCracker.port = port;
+        g_cemCracker.stage = "CAN işlemleri durduruluyor ve J2534 oturumu kapatılıyor.";
+        g_cemCracker.startedAt = std::chrono::steady_clock::now();
+        g_cemCrackerBusy.store(true);
+        g_cemCrackerStopRequested.store(false);
+    }
+    DisconnectVci();
+    if (g_sblBusy.load()) {
+        std::lock_guard<std::mutex> lock(g_cemCrackerMutex);
+        g_cemCracker.running = false;
+        g_cemCracker.finished = true;
+        g_cemCracker.errorCode = "SBL_BUSY";
+        g_cemCracker.error = "RAM-SBL işlemi başladığı için PIN kurtarma başlatılmadı.";
+        g_cemCracker.stage = g_cemCracker.error;
+        g_cemCrackerBusy.store(false);
+        return "{\"success\":false,\"errorCode\":\"SBL_BUSY\",\"error\":\"RAM-SBL işlemi sürerken PIN kurtarma başlatılamaz.\"}";
+    }
+    try {
+        std::thread(CemCrackerWorkerMain, port).detach();
+    } catch (...) {
+        SetCemCrackerError("THREAD_START_FAILED", "Seri port çalışanı başlatılamadı.");
+        FinishCemCrackerJob();
+        return BuildCemCrackerStatusJson();
+    }
+    AppendCemCrackerLog("İşlem #" + std::to_string(jobId) + " · " + port + " · kullanıcı onayı alındı; J2534 kapatıldı.");
+    return BuildCemCrackerStatusJson();
+}
+
+static std::string StopCemCrackerJob() {
+    bool running;
+    {
+        std::lock_guard<std::mutex> lock(g_cemCrackerMutex);
+        running = g_cemCracker.running;
+        if (running) {
+            g_cemCracker.cancelRequested = true;
+            g_cemCracker.stage = "İptal istendi; firmware ABORT onayı bekleniyor.";
+        }
+    }
+    if (running) g_cemCrackerStopRequested.store(true);
+    return BuildCemCrackerStatusJson();
+}
+
+static void StopCemCrackerOnShutdown() {
+    if (!g_cemCrackerBusy.load()) return;
+    g_cemCrackerStopRequested.store(true);
+    for (int i = 0; i < 60 && g_cemCrackerBusy.load(); i++) Sleep(100);
+}
+
 
 // ============================================================================
 static int RunOfflineSelfTests() {
@@ -8338,7 +9803,7 @@ static int RunOfflineSelfTests() {
         SblChipProfile cpX256, cpX384, cpHz256, cpDg128;
         SblHwProfile hwDim, hwCemHs, hwCemLs, hwEcm;
         bool profOk = GetSblChipProfile("MC9S12XDT256", cpX256) && cpX256.flashTotalSize == 262144 && cpX256.allowFlashWrite &&
-                      GetSblChipProfile("MC9S12XDT384", cpX384) && cpX384.flashTotalSize == 393216 && cpX384.allowFlashWrite &&
+                      GetSblChipProfile("MC9S12XDT384", cpX384) && cpX384.flashTotalSize == 393216 && !cpX384.allowFlashWrite &&
                       GetSblChipProfile("MC9S12HZ256", cpHz256) && cpHz256.flashTotalSize == 262144 && cpHz256.allowFlashWrite &&
                       GetSblChipProfile("MC9S12DG128B", cpDg128) && cpDg128.flashTotalSize == 131072 && !cpDg128.allowFlashWrite &&
                       LookupSblHwProfile("dim", "000031296236", hwDim) &&
@@ -8520,6 +9985,345 @@ static int RunOfflineSelfTests() {
             "Strict 142-byte CarConfig validation & repeatable double-read rejection");
     }
 
+    // Test 11: v2.30.03 Security & Anti-Brick Hardening
+    {
+        // 11a. Lexer-aware JSON parser ignores fake keys inside string values
+        std::string tricky = "{\"fileName\":\"fake \\\"target\\\":\\\"dim\\\"\",\"target\":\"cem_hs\"}";
+        std::string nested = "{\"meta\":{\"target\":\"dim\"},\"target\":\"ecm_hs\"}";
+        bool jsonOk = (GetJsonString(tricky, "target") == "cem_hs") &&
+                      (GetJsonString(nested, "target") == "ecm_hs") &&
+                      (GetJsonString("{\"a\":\"bad\\x\"}", "a").empty());
+
+        // 11b. DecodeVolvoBcdPartNumber bounds safety (OOB returns empty)
+        std::vector<uint8_t> shortBuf = { 0x4F, 0xF9, 0xF0 };
+        bool bcdSafe = DecodeVolvoBcdPartNumber(shortBuf, 3, 5, 8, 3).empty() &&
+                       DecodeVolvoBcdPartNumber(shortBuf, 0xFFFFFFF0U, 32, 0, 1).empty();
+
+        // 11c. J2534 DLL path safety
+        std::string fp, derr;
+        bool dllSafe = !IsSafeLocalJ2534DllPath("\\\\server\\share\\j2534.dll", fp, derr) &&
+                       !IsSafeLocalJ2534DllPath("C:\\foo\\..\\bar\\j2534.dll", fp, derr) &&
+                       !IsSafeLocalJ2534DllPath("C:\\foo\\driver.bin", fp, derr) &&
+                       !IsSafeLocalJ2534DllPath(GetExeDir() + "\\backups\\evil.dll", fp, derr);
+
+        // 11d. Reserved DOS device names blocked in backup paths
+        std::string normR, fullR, berr;
+        bool dosSafe = !ValidateBackupRelPath("CON.bin", normR, fullR, berr) &&
+                       !ValidateBackupRelPath("COM1.bin", normR, fullR, berr) &&
+                       !ValidateBackupRelPath("NUL.bin", normR, fullR, berr);
+
+        // 11e. SblHwProfile.allowWrite enforcement
+        SblHwProfile p3132, pEcmWild, p3125, p3121;
+        bool hwAllowOk = LookupSblHwProfile("cem_hs", "000031327215", p3132) && !p3132.allowWrite &&
+                         LookupSblHwProfile("ecm_hs", "000099999999", pEcmWild) && !pEcmWild.allowWrite &&
+                         LookupSblHwProfile("cem_hs", "000031254749", p3125) && p3125.allowWrite &&
+                         LookupSblHwProfile("ecm_hs", "000031211076", p3121) && p3121.allowWrite;
+
+        // 11f. HCS12 Reset Vector ($FFFE) rejection on 0xFFFF and 0x0000
+        std::vector<uint8_t> badVec(262144, 0x11);
+        badVec[262144 - 0xF1] = 0xFE;
+        badVec[262144 - 2] = 0xFF; badVec[262144 - 1] = 0xFF;
+        std::string dj;
+        bool vecFfRejected = !ValidateSblDryRunImage("cem_ls", "flash", badVec, "test_ceml.bin", dj);
+        badVec[262144 - 2] = 0x00; badVec[262144 - 1] = 0x00;
+        bool vec00Rejected = !ValidateSblDryRunImage("cem_ls", "flash", badVec, "test_ceml.bin", dj);
+
+        // 11g. ConstantTimeEquals & GenerateCsrfTokenHex (64 uppercase hex chars)
+        std::string tok = GenerateCsrfTokenHex();
+        bool tokHex = (tok.size() == 64);
+        for (size_t i = 0; i < tok.size(); i++) {
+            if (!std::isxdigit((unsigned char)tok[i])) { tokHex = false; break; }
+        }
+        bool authUtilOk = tokHex && ConstantTimeEquals(tok, tok) && !ConstantTimeEquals(tok, tok.substr(0, 63));
+
+        chk(jsonOk && bcdSafe && dllSafe && dosSafe && hwAllowOk && vecFfRejected && vec00Rejected && authUtilOk,
+            "v2.30.03 security & anti-brick checks (JSON lexer, BCD OOB, DLL/DOS guards, allowWrite, reset vector, CSRF)");
+    }
+
+
+    // Test 12: Intel HEX parser + Linear / Extended-Linear Global mapping + strict error checks
+    {
+        auto makeIhexLine = [](uint8_t bc, uint16_t addr, uint8_t rtype, const std::vector<uint8_t>& data) -> std::string {
+            uint32_t sum = bc + ((addr >> 8) & 0xFF) + (addr & 0xFF) + rtype;
+            std::ostringstream ls;
+            ls << ":" << std::hex << std::uppercase << std::setw(2) << std::setfill('0') << (int)bc
+               << std::setw(4) << (int)addr << std::setw(2) << (int)rtype;
+            for (uint8_t b : data) {
+                sum += b;
+                ls << std::setw(2) << (int)b;
+            }
+            uint8_t cks = (uint8_t)((0x100U - (sum & 0xFFU)) & 0xFFU);
+            ls << std::setw(2) << (int)cks << "\r\n";
+            return ls.str();
+        };
+        std::string ihexDim =
+            makeIhexLine(4, 0x0000, 0x00, { 0x11, 0x22, 0x33, 0x44 }) +
+            makeIhexLine(4, 0x07E0, 0x00, { 0xAA, 0xBB, 0xCC, 0xDD }) +
+            ":00000001FF\r\n";
+        std::vector<uint8_t> rawIhex(ihexDim.begin(), ihexDim.end());
+        ResolvedExternalEcuImage rIhex;
+        bool okDimIhex = ResolveExternalEcuImage(rawIhex, "v50_dim.hex", "auto", "dim", "auto", rIhex);
+        bool dataDimOk = okDimIhex && rIhex.format == "INTEL_HEX" && rIhex.addressing == "LINEAR" &&
+            rIhex.targetKey == "dim" && rIhex.memKind == "eeprom" && rIhex.flatData.size() == 2048 &&
+            rIhex.flatData[0] == 0x11 && rIhex.flatData[0x07E3] == 0xDD;
+
+        std::string ihexGlobal =
+            makeIhexLine(2, 0x0000, 0x04, { 0x00, 0x7F }) +
+            makeIhexLine(4, 0xC100, 0x00, { 0x8C, 0x00, 0x02, 0x03 }) +
+            makeIhexLine(1, 0xFF0F, 0x00, { 0xFE }) +
+            ":00000001FF\r\n";
+        std::vector<uint8_t> rawGlob(ihexGlobal.begin(), ihexGlobal.end());
+        ResolvedExternalEcuImage rGlob;
+        bool okGlob = ResolveExternalEcuImage(rawGlob, "cem_global.hex", "cem_hs", "cem_hs", "flash", rGlob);
+        bool globOk = okGlob && rGlob.addressing == "GLOBAL" && rGlob.flatData.size() == 262144 &&
+            rGlob.flatData[0x03C100] == 0x8C && rGlob.flatData[0x03FF0F] == 0xFE;
+
+        std::string badCks = ":0400000011223344FF\r\n:00000001FF\r\n";
+        ResolvedExternalEcuImage rBad;
+        bool cksRejected = !ResolveExternalEcuImage(std::vector<uint8_t>(badCks.begin(), badCks.end()), "bad.hex", "dim", "dim", "eeprom", rBad);
+
+        std::string outOfRange = makeIhexLine(4, 0x0800, 0x00, { 1, 2, 3, 4 }) + makeIhexLine(2, 0x1000, 0x00, { 5, 6 }) + ":00000001FF\r\n";
+        ResolvedExternalEcuImage rOor;
+        bool oorRejected = !ResolveExternalEcuImage(std::vector<uint8_t>(outOfRange.begin(), outOfRange.end()), "oor.hex", "dim", "dim", "eeprom", rOor);
+
+        chk(dataDimOk && globOk && cksRejected && oorRejected,
+            "Intel HEX parser supports linear + 04-global S12X mapping & rejects bad checksum/out-of-range");
+    }
+
+    // Test 13: Motorola S-Record (S1/S2/S3) parser + Global/Paged Freescale addressing
+    {
+        auto makeSrecLine = [](char rtype, uint32_t addr, size_t addrBytes, const std::vector<uint8_t>& data) -> std::string {
+            uint8_t count = (uint8_t)(addrBytes + data.size() + 1);
+            uint32_t sum = count;
+            std::ostringstream ls;
+            ls << "S" << rtype << std::hex << std::uppercase << std::setw(2) << std::setfill('0') << (int)count;
+            for (int a = (int)addrBytes - 1; a >= 0; a--) {
+                uint8_t ab = (uint8_t)((addr >> (a * 8)) & 0xFF);
+                sum += ab;
+                ls << std::setw(2) << (int)ab;
+            }
+            for (uint8_t b : data) {
+                sum += b;
+                ls << std::setw(2) << (int)b;
+            }
+            uint8_t cks = (uint8_t)((~sum) & 0xFFU);
+            ls << std::setw(2) << (int)cks << "\r\n";
+            return ls.str();
+        };
+
+        std::string srecDimGlob =
+            makeSrecLine('0', 0x0000, 2, { 'D', 'I', 'M' }) +
+            makeSrecLine('2', 0x0C0000, 3, { 0xDE, 0xAD, 0xBE, 0xEF }) +
+            makeSrecLine('2', 0x0FFF0F, 3, { 0xFE }) +
+            makeSrecLine('8', 0x0C0000, 3, {});
+        ResolvedExternalEcuImage rSdim;
+        bool dimGlobOk = ResolveExternalEcuImage(std::vector<uint8_t>(srecDimGlob.begin(), srecDimGlob.end()),
+            "dim_hz256.s19", "auto", "dim", "auto", rSdim) &&
+            rSdim.format == "MOTOROLA_SREC" && rSdim.addressing == "GLOBAL" &&
+            rSdim.targetKey == "dim" && rSdim.memKind == "flash" &&
+            rSdim.flatData.size() == 262144 && rSdim.flatData[0] == 0xDE && rSdim.flatData[0x03FF0F] == 0xFE;
+
+        std::string srecCemEe =
+            makeSrecLine('3', 0x13F000, 4, { 0x55, 0x66 }) +
+            makeSrecLine('3', 0x13FF00, 4, { 0x77, 0x88 }) +
+            makeSrecLine('7', 0x000000, 4, {});
+        ResolvedExternalEcuImage rSee;
+        bool eeGlobOk = ResolveExternalEcuImage(std::vector<uint8_t>(srecCemEe.begin(), srecCemEe.end()),
+            "cem_ee.s37", "auto", "cem_hs", "auto", rSee) &&
+            rSee.addressing == "GLOBAL" && rSee.targetKey == "cem_hs" && rSee.memKind == "eeprom" &&
+            rSee.flatData.size() == 4096 && rSee.flatData[0] == 0x55 && rSee.flatData[0x0F01] == 0x88;
+
+        std::string srecPaged =
+            makeSrecLine('2', 0xE08000, 3, { 0x12, 0x34 }) +
+            makeSrecLine('2', 0xFFBF0F, 3, { 0xFE }) +
+            makeSrecLine('1', 0xFF0F, 2, { 0xFE }) +
+            makeSrecLine('9', 0x0000, 2, {});
+        ResolvedExternalEcuImage rSpaged;
+        bool pagedOk = ResolveExternalEcuImage(std::vector<uint8_t>(srecPaged.begin(), srecPaged.end()),
+            "cem_paged.s19", "cem_hs", "cem_hs", "flash", rSpaged) &&
+            rSpaged.addressing == "PAGED" && rSpaged.flatData.size() == 262144 &&
+            rSpaged.flatData[0] == 0x12 && rSpaged.flatData[0x03FF0F] == 0xFE;
+
+        std::string badS1 = "S1050000AA5500\r\n";
+        ResolvedExternalEcuImage rSbad;
+        bool badS1Rejected = !ResolveExternalEcuImage(std::vector<uint8_t>(badS1.begin(), badS1.end()),
+            "bad.s19", "auto", "dim", "auto", rSbad);
+
+        chk(dimGlobOk && eeGlobOk && pagedOk && badS1Rejected,
+            "Motorola S-Record parser handles S1/S2/S3, Global/Paged S12+S12X & rejects bad checksums");
+    }
+
+    // Test 14: Synthetic backup import sanitization & PatchExternalP1CemImage strict isolation + locks
+    {
+        std::vector<uint8_t> ee2k(2048, 0xFF);
+        ee2k[0x07E0] = 0x31; ee2k[0x07E1] = 0x29;
+        std::string relPath, impErr, nRel, fPath, vErr;
+        bool impOk = SaveImportedBackupFile("DIM_0x51", "EEPROM", "../../dir\\my?dim*dump.s19", ee2k, relPath, impErr);
+        bool valOk = impOk && ValidateBackupRelPath(relPath, nRel, fPath, vErr);
+        bool relClean = impOk && relPath.find("imported/IMPORT_DIM_0x51_EEPROM_") == 0 &&
+                        relPath.find(".bin") == relPath.size() - 4 && relPath.find("..") == std::string::npos;
+        if (!fPath.empty()) DeleteFileA(fPath.c_str());
+
+        std::vector<uint8_t> fl(262144, 0xFF);
+        fl[262144 - 0xF1] = 0xFE;
+        fl[0x03C100] = 0x8C;
+        fl[0x03C108] = 0x01;
+        fl[0x03C101] = CalculateP1CarConfigChecksum(&fl[0x03C100]);
+        std::string jsonOut;
+        std::vector<std::pair<size_t, uint8_t>> up = { std::make_pair((size_t)8, (uint8_t)0x02) };
+        bool pOk = PatchExternalP1CemImage(fl, "SYN_CEM_HS_FLASH.bin", up, false, false, false, jsonOut);
+        bool hasPatchedB64 = pOk && GetJsonBool(jsonOut, "isolationOk", false) && !GetJsonString(jsonOut, "patchedDataBase64").empty();
+        std::vector<uint8_t> dec;
+        bool decOk = hasPatchedB64 && Base64Decode(GetJsonString(jsonOut, "patchedDataBase64"), dec) && dec.size() == 262144;
+        bool cksValid = decOk && dec[0x03C100] == 0x8C &&
+            CalculateP1CarConfigChecksum(&dec[0x03C100]) == dec[0x03C101] && dec[0x03C108] == 0x02;
+        bool isoStrict = decOk;
+        for (size_t k = 0; k < fl.size() && isoStrict; k++) {
+            if (k >= 0x03C101 && k < 0x03C18E) continue;
+            if (fl[k] != dec[k]) isoStrict = false;
+        }
+        std::string critJson;
+        bool critBlocked = !PatchExternalP1CemImage(fl, "CEM.bin", { std::make_pair((size_t)23, (uint8_t)0x05) }, false, false, false, critJson) &&
+            critJson.find("CRITICAL_HW_LOCK") != std::string::npos;
+        std::vector<uint8_t> badFsec = fl;
+        badFsec[badFsec.size() - 0xF1] = 0xFF;
+        std::string fsecJson;
+        bool fsecBlocked = !PatchExternalP1CemImage(badFsec, "CEM.bin", up, false, false, false, fsecJson) &&
+            fsecJson.find("FSEC") != std::string::npos;
+
+        chk(impOk && valOk && relClean && hasPatchedB64 && cksValid && isoStrict && critBlocked && fsecBlocked,
+            "Backup importer sanitizes paths & synthetic P1 CEM patcher maintains checksum + strict isolation + FSEC/HW locks");
+    }
+
+    // Test 15: Live telemetry manual gear & relative boost helpers
+    {
+        bool gearOk = (CalculateV50ManualGear(0.0, 800.0, true, false) == "R") &&
+                      (CalculateV50ManualGear(0.0, 800.0, false, false) == "N") &&
+                      (CalculateV50ManualGear(40.0, 2000.0, false, true) == "N") &&
+                      (CalculateV50ManualGear(18.0, 2000.0, false, false) == "1") &&
+                      (CalculateV50ManualGear(32.0, 2000.0, false, false) == "2") &&
+                      (CalculateV50ManualGear(50.0, 2000.0, false, false) == "3") &&
+                      (CalculateV50ManualGear(68.0, 2000.0, false, false) == "4") &&
+                      (CalculateV50ManualGear(100.0, 2000.0, false, false) == "5");
+        double bPos = CalculateBoostBarFromMapBaro(235.0, 100.0);
+        double bDef = CalculateBoostBarFromMapBaro(150.0, 0.0);
+        bool boostOk = (std::fabs(bPos - 1.35) < 0.001) && (std::fabs(bDef - 0.50) < 0.001);
+        chk(gearOk && boostOk, "Live telemetry manual gear (1-5/R/N) & relative boost helpers");
+    }
+
+    // Test 16: VC1 Teensy CEM PIN Cracker in-memory protocol tests (no serial port or vehicle opened)
+    {
+        auto resetVc1Test = []() {
+            std::lock_guard<std::mutex> lock(g_cemCrackerMutex);
+            g_cemCracker = CemCrackerState();
+            g_cemCracker.startedAt = std::chrono::steady_clock::now();
+            g_cemCrackerBusy.store(false);
+            g_cemCrackerStopRequested.store(false);
+        };
+        std::string port;
+        resetVc1Test();
+        bool portsOk = NormalizeCemCrackerPort("COM1", port) && port == "COM1" &&
+                       NormalizeCemCrackerPort("com256", port) && port == "COM256" &&
+                       !NormalizeCemCrackerPort("COM0", port) && !NormalizeCemCrackerPort("COM257", port) &&
+                       !NormalizeCemCrackerPort("COM01", port) && !NormalizeCemCrackerPort("..\\COM1", port);
+        chk(portsOk, "VC1 accepts canonical COM1..COM256 and rejects invalid/path ports");
+
+        bool pinValidationOk = IsValidRecoveredCemPin("00 01 23 45 89 99") &&
+            !IsValidRecoveredCemPin("12 34 56 78 90") && !IsValidRecoveredCemPin("12 34 56 78 90 AB") &&
+            !IsValidRecoveredCemPin("12 34 56 78 90 1A") && !IsValidRecoveredCemPin("123456789012");
+        chk(pinValidationOk, "VC1 accepts six spaced BCD bytes and rejects malformed/non-BCD PINs");
+
+        CemCrackerIoState io;
+        resetVc1Test();
+        ProcessCemCrackerLine("@VC1_FOUND pin=12 34 56 78 90 12", io);
+        std::string foundJson = BuildCemCrackerStatusJson();
+        {
+            std::lock_guard<std::mutex> lock(g_cemCrackerMutex);
+            chk(!g_cemCracker.verified && g_cemCracker.pin.empty() &&
+                foundJson.find("\"pin\":\"\"") != std::string::npos && foundJson.find("12 34 56 78 90 12") == std::string::npos,
+                "VC1 FOUND candidate is never exposed or transferred as a verified PIN");
+        }
+
+        resetVc1Test();
+        io = CemCrackerIoState();
+        ProcessCemCrackerLine("@VC1_VERIFIED pin=12 34 56 78 90 12", io);
+        {
+            std::lock_guard<std::mutex> lock(g_cemCrackerMutex);
+            chk(g_cemCracker.verified && g_cemCracker.pin == "12 34 56 78 90 12" && !io.fatal,
+                "VC1 VERIFIED accepts a valid six-byte BCD PIN");
+        }
+
+        resetVc1Test();
+        io = CemCrackerIoState();
+        ProcessCemCrackerLine("@VC1_VERIFIED pin=12 34 56 78 90 AB", io);
+        {
+            std::lock_guard<std::mutex> lock(g_cemCrackerMutex);
+            chk(io.fatal && !g_cemCracker.verified && g_cemCracker.pin.empty() &&
+                g_cemCracker.errorCode == "INVALID_VERIFIED_PIN",
+                "VC1 malformed VERIFIED fails closed without exposing a PIN");
+        }
+
+        resetVc1Test();
+        io = CemCrackerIoState();
+        ProcessCemCrackerLine("@VC1_VERIFIED pin=12 34 56 78 90 12", io);
+        ProcessCemCrackerLine("@VC1_EXITED", io);
+        FinishCemCrackerJob(true);
+        {
+            std::lock_guard<std::mutex> lock(g_cemCrackerMutex);
+            chk(io.exited && g_cemCracker.ok && g_cemCracker.finished && g_cemCracker.error.empty(),
+                "VC1 verified PIN plus firmware EXITED acknowledgement completes successfully");
+        }
+
+        resetVc1Test();
+        io = CemCrackerIoState();
+        ProcessCemCrackerLine("@VC1_ABORTED", io);
+        FinishCemCrackerJob(false);
+        {
+            std::lock_guard<std::mutex> lock(g_cemCrackerMutex);
+            chk(!g_cemCracker.ok && g_cemCracker.cancelled && g_cemCracker.errorCode == "EXIT_NOT_CONFIRMED",
+                "VC1 cancellation without EXITED warns instead of claiming reset confirmation");
+        }
+
+        bool errorsFatal = true;
+        const char* codes[] = { "UNKNOWN_CEM", "VERIFICATION_FAILED", "NO_CEM_RESPONSE", "RESET_REQUIRED", "NOT_READY", "FUTURE_FIRMWARE_ERROR" };
+        for (const char* code : codes) {
+            resetVc1Test();
+            io = CemCrackerIoState();
+            ProcessCemCrackerLine(std::string("@VC1_ERROR code=") + code, io);
+            std::lock_guard<std::mutex> lock(g_cemCrackerMutex);
+            if (!io.fatal || g_cemCracker.ok || g_cemCracker.errorCode != code) errorsFatal = false;
+        }
+        chk(errorsFatal, "VC1 known and future firmware ERROR codes all fail closed");
+        resetVc1Test();
+    }
+
+    // Test 17: Extended module-aware DTC & bilingual service reference checks
+    {
+        ResolvedDtcReference cem = ResolveDtcReference("cem-1a53", "CEM");
+        chk(cem.found && cem.source == "SERVICE_REFERENCE" && cem.matches.size() == 2 &&
+            cem.matches[0]->vcc == std::string("VCC-098136-1"),
+            "Service reference code+module lookup returns both CEM-1A53 variants");
+        ResolvedDtcReference wrongModule = ResolveDtcReference("CEM-1A53", "ECM");
+        chk(!wrongModule.found && wrongModule.matches.empty(), "Service reference DTC lookup rejects a mismatched module");
+        ResolvedDtcReference multi = ResolveDtcReference("ECM-P064F00", "ECM");
+        chk(multi.found && multi.matches.size() == 2 && multi.matches[1]->vcc == std::string("VCC-297605-1"),
+            "Service reference DTC lookup preserves multiple VCC variants");
+        ResolvedDtcReference spaced = ResolveDtcReference("DTC 1-2-2", "DTC");
+        chk(spaced.found && spaced.matches.size() == 1 && spaced.descEn.find("Vehicle road speed") != std::string::npos,
+            "Service reference DTC lookup preserves the OEM spaced DTC 1-2-2 code");
+        ResolvedDtcReference legacy = ResolveDtcReference("BCM-0093", "BCM");
+        ResolvedDtcReference placeholder = ResolveDtcReference("AEM-1A63", "AEM");
+        chk(legacy.found && legacy.source == "LEGACY_CATALOG" && !placeholder.found,
+            "Legacy fallback keeps real descriptions and rejects bilingual placeholders");
+        std::string invalid = BuildDtcLookupResponse("{\"code\":\"CEM\\\\-1A53\"}");
+        chk(GetJsonString(invalid, "errorCode") == "INVALID_FILTER", "DTC filter rejects escaped input");
+        std::string egr = BuildServiceReferenceResponse("{\"query\":\"VCC-154045-1\",\"qualifier\":48}");
+        chk(GetJsonInt(egr, "total", 0) == 1 && egr.find("EGR") != std::string::npos &&
+            egr.find("\"detailLanguageTr\":\"tr-TR\"") != std::string::npos &&
+            egr.find("\"detailLanguageEn\":\"en-GB\"") != std::string::npos,
+            "Service reference filters return EGR calibration with both source languages");
+    }
+
     std::cout << (failures == 0 ? "ALL_SELFTESTS_PASSED\n" : "SELFTEST_FAILURES_DETECTED\n");
     return (failures == 0) ? 0 : 1;
 }
@@ -8528,8 +10332,23 @@ static int RunOfflineSelfTests() {
 void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::string& body) {
     std::string jsonResp = "{}";
 
+    bool cemCrackerCanBypassBusy = (endpoint == "/api/cem_cracker_ports" || endpoint == "/api/cem_cracker_status" ||
+                                    endpoint == "/api/cem_cracker_stop" ||
+                                    endpoint == "/api/set_readonly" ||
+                                    endpoint == "/api/disconnect" ||
+                                    endpoint == "/api/list_devices" ||
+                                    endpoint == "/api/lookup_dtc" || endpoint == "/api/service_reference");
+    if (g_cemCrackerBusy.load() && !cemCrackerCanBypassBusy) {
+        SendHttpResponse(sock, "application/json",
+            "{\"success\":false,\"errorCode\":\"CEM_CRACKER_BUSY\",\"error\":\"Teensy CEM PIN kurtarma işlemi CAN veri yolunu kullanıyor. Diğer araç işlemleri kilitli.\"}");
+        return;
+    }
+
     bool sblCanBypassBusy = (endpoint == "/api/list_devices" || endpoint == "/api/lookup_dtc" ||
-                             endpoint == "/api/service_reference" ||
+                             endpoint == "/api/service_reference" || endpoint == "/api/set_readonly" ||
+                             endpoint == "/api/disconnect" ||
+                             endpoint == "/api/cem_cracker_ports" || endpoint == "/api/cem_cracker_status" ||
+                             endpoint == "/api/cem_cracker_stop" ||
                              endpoint == "/api/sbl_job_status" || endpoint == "/api/sbl_list_backups" ||
                              endpoint == "/api/sbl_file_content" || endpoint == "/api/sbl_import_file" ||
                              endpoint == "/api/sbl_diff_compare" || endpoint == "/api/sbl_fix_checksums" ||
@@ -8549,6 +10368,7 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
                                   endpoint == "/api/actuator" || endpoint == "/api/terminal_send" ||
                                   endpoint == "/api/write_coding" || endpoint == "/api/immo_operation" ||
                                   endpoint == "/api/sbl_probe" || endpoint == "/api/sbl_read" ||
+                                  endpoint == "/api/cem_cracker_start" ||
                                   (endpoint == "/api/write_p1_carconfig" && !GetJsonBool(body, "dryRun", false)) ||
                                   (endpoint == "/api/sbl_write" && !GetJsonBool(body, "dryRun", false)));
     if (isMutatingOrArbitrary) {
@@ -8572,6 +10392,55 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
 
     if (endpoint == "/api/service_reference") {
         jsonResp = BuildServiceReferenceResponse(body);
+    }
+    else if (endpoint == "/api/set_readonly") {
+        bool enableRo = GetJsonBool(body, "readOnly", true);
+        std::lock_guard<std::mutex> vlk(g_vciMutex);
+        if (enableRo) {
+            LatchReadOnlySession_Locked("USER_REQUESTED_READ_ONLY");
+        } else if (g_vci.hardwareReadOnlyLatched) {
+            jsonResp = "{\"success\":false,\"errorCode\":\"HARDWARE_READ_ONLY_LATCHED\",\"readOnlySession\":true,\"readOnlyReason\":\"" +
+                       EscapeJson(g_vci.readOnlyReason) +
+                       "\",\"error\":\"HARDWARE_READ_ONLY_LATCHED: PJB 0x4F gibi doğrulanmamış donanım algılandığı için salt-okunur kilit kapatılamaz.\"}";
+            SendHttpResponse(sock, "application/json", jsonResp);
+            return;
+        } else {
+            g_vci.readOnlySession = false;
+            g_vci.readOnlyReason.clear();
+        }
+        jsonResp = "{\"success\":true,\"readOnlySession\":" + std::string(g_vci.readOnlySession ? "true" : "false") +
+                   ",\"hardwareReadOnlyLatched\":" + std::string(g_vci.hardwareReadOnlyLatched ? "true" : "false") +
+                   ",\"readOnlyReason\":\"" + EscapeJson(g_vci.readOnlyReason) + "\"}";
+    }
+    else if (endpoint == "/api/disconnect") {
+        DisconnectVci();
+        jsonResp = "{\"success\":true,\"disconnected\":true,\"readOnlySession\":false,\"hardwareReadOnlyLatched\":false,\"message\":\"VCI bağlantısı güvenli şekilde kapatıldı.\"}";
+    }
+    else if (endpoint == "/api/read_voltage") {
+        bool hasHw = false;
+        double volt = 0.0;
+        {
+            std::lock_guard<std::mutex> vlk(g_vciMutex);
+            hasHw = (g_vci.isConnected && !g_vci.isSimulator && g_vci.channelHsCan);
+            if (hasHw) volt = ReadHardwareBatteryVoltage_Locked();
+        }
+        std::ostringstream vs;
+        vs << "{\"success\":" << (hasHw ? "true" : "false")
+           << ",\"voltage\":" << std::fixed << std::setprecision(1) << volt
+           << ",\"measured\":" << (volt > 0.0 ? "true" : "false") << "}";
+        jsonResp = vs.str();
+    }
+    else if (endpoint == "/api/cem_cracker_ports") {
+        jsonResp = BuildCemCrackerPortsJson();
+    }
+    else if (endpoint == "/api/cem_cracker_start") {
+        jsonResp = StartCemCrackerJob(body);
+    }
+    else if (endpoint == "/api/cem_cracker_status") {
+        jsonResp = BuildCemCrackerStatusJson();
+    }
+    else if (endpoint == "/api/cem_cracker_stop") {
+        jsonResp = StopCemCrackerJob();
     }
     // 1. Device Enumeration
     else if (endpoint == "/api/list_devices") {
@@ -8928,6 +10797,12 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
             std::lock_guard<std::mutex> lock(g_vciMutex);
             hasHardware = (g_vci.isConnected && !g_vci.isSimulator && g_vci.channelHsCan);
             if (hasHardware) {
+                std::string stCode, stErr;
+                if (!VerifySafeVehicleState_Locked(true, stCode, stErr)) {
+                    SendHttpResponse(sock, "application/json",
+                        "{\"success\":false,\"errorCode\":\"" + EscapeJson(stCode) + "\",\"error\":\"" + EscapeJson(stErr) + "\"}");
+                    return;
+                }
                 std::vector<uint8_t> rx;
                 // 1. OBD Mode 04 (29-bit & 11-bit -> ECM)
                 if (SendReceiveIsoTp_Locked(0x18DB33F1, 0x18DA0000, { 0x04 }, rx, 300) && !rx.empty() && rx[0] == 0x44) {
@@ -9081,67 +10956,299 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
     }
     // 7. Live Data Telemetry Stream (100% REAL VEHICLE PIDs - No synthetic derivation)
     else if (endpoint == "/api/live_data") {
+        std::string reqMode = GetJsonString(body, "mode");
+        bool fastMode = (reqMode == "tuning" || reqMode == "fast");
+        ULONGLONG tStart = GetTickCount64();
+
         bool hasHardware = false;
+        bool hasRpm = false, hasSpeed = false, hasIat = false;
+        bool hasRail = false, hasBoost = false, hasBoostTgt = false, hasMaf = false, hasPedal = false;
+        bool hasCoolant = false, hasAmbient = false, hasBatt = false, hasBaro = false;
+        bool hasLoad = false, hasThrottle = false, hasFuelTemp = false, hasEgr = false;
+        bool hasDpfSoot = false, hasDpfDiff = false, hasDpfTemp = false;
+
+        double rpm = 0.0, speed = 0.0, iat = 0.0;
+        double rail = 0.0, boost = 0.0, boostTgt = 0.0, maf = 0.0, pedal = 0.0;
+        double coolant = 0.0, ambient = 0.0, batt = 0.0;
+        int baro = 1010;
+        double load = 0.0, throttle = 0.0, fuelTemp = 0.0, egr = 0.0;
+        double dpfSoot = 0.0, dpfDiff = 0.0, dpfTemp = 0.0;
+        bool abortedBusy = false;
+
         {
             std::lock_guard<std::mutex> lock(g_vciMutex);
+            if (g_sblBusy.load()) {
+                abortedBusy = true;
+            } else {
             hasHardware = (g_vci.isConnected && !g_vci.isSimulator && g_vci.channelHsCan);
+            if (hasHardware) {
+                if (!g_obdPidDiscoveryDone) {
+                    DiscoverSupportedObdPids_Locked();
+                }
+                g_livePollCounter++;
+                std::vector<uint8_t> rx, didData;
+                int16_t raw = 0;
+
+                // --- Core Fast Powertrain Metrics (every cycle) ---
+                if (IsObdPidSupported_Locked(0x0C) && QueryObd2Pid_Locked(0x0C, rx) && rx.size() >= 5) {
+                    rpm = ((rx[3] * 256) + rx[4]) / 4.0;
+                    hasRpm = true;
+                } else if (QueryEcmD2Signal_Locked(0x002D, raw) && raw >= 0 && raw <= 7500) {
+                    rpm = (double)raw;
+                    hasRpm = true;
+                }
+
+                if (IsObdPidSupported_Locked(0x0D) && QueryObd2Pid_Locked(0x0D, rx) && rx.size() >= 4) {
+                    speed = (double)rx[3];
+                    hasSpeed = true;
+                } else if (QueryEcmD2Signal_Locked(0x0032, raw) && raw >= 0 && raw <= 30000) {
+                    speed = raw / 100.0;
+                    hasSpeed = true;
+                }
+
+                if (IsObdPidSupported_Locked(0x0B) && QueryObd2Pid_Locked(0x0B, rx) && rx.size() >= 4) {
+                    boost = (double)rx[3] * 10.0;
+                    hasBoost = true;
+                } else if (QueryEcmD2Signal_Locked(0x003A, raw) && raw >= 500 && raw <= 4000) {
+                    boost = (double)raw;
+                    hasBoost = true;
+                }
+                if (hasRpm && rpm == 0.0 && hasBoost && boost >= 850.0 && boost <= 1080.0 && !IsObdPidSupported_Locked(0x33)) {
+                    g_liveCache.baro = (int)(boost + 0.5);
+                    g_liveCache.hasBaro = true;
+                }
+
+                if (QueryEcmD2Signal_Locked(0x007E, raw) && raw >= 500 && raw <= 4000) {
+                    boostTgt = (double)raw;
+                    hasBoostTgt = true;
+                }
+
+                if (IsObdPidSupported_Locked(0x23) && QueryObd2Pid_Locked(0x23, rx) && rx.size() >= 5) {
+                    rail = ((rx[3] * 256) + rx[4]) * 0.1;
+                    hasRail = true;
+                }
+
+                if (IsObdPidSupported_Locked(0x10) && QueryObd2Pid_Locked(0x10, rx) && rx.size() >= 5) {
+                    maf = ((rx[3] * 256) + rx[4]) / 100.0;
+                    hasMaf = true;
+                } else if (QueryEcmDid22_Locked(0x0010, didData) && didData.size() >= 2) {
+                    uint16_t u16 = (uint16_t)(((uint16_t)didData[0] << 8) | didData[1]);
+                    if (u16 != 0xFFFFU) { maf = u16 / 100.0; hasMaf = true; }
+                } else if (QueryEcmD2Signal_Locked(0x002E, raw) && raw >= 0 && raw <= 18000) {
+                    maf = raw / 36.0;
+                    hasMaf = true;
+                }
+
+                if (IsObdPidSupported_Locked(0x49) && QueryObd2Pid_Locked(0x49, rx) && rx.size() >= 4) {
+                    pedal = (double)rx[3] * 100.0 / 255.0;
+                    hasPedal = true;
+                } else if (QueryEcmD2Signal_Locked(0x0049, raw) && raw >= -200 && raw <= 8600) {
+                    int clamped = (std::max)(0, (std::min)(8192, (int)raw));
+                    pedal = clamped * 100.0 / 8192.0;
+                    hasPedal = true;
+                }
+
+                if (IsObdPidSupported_Locked(0x0F) && QueryObd2Pid_Locked(0x0F, rx) && rx.size() >= 4) {
+                    iat = (double)rx[3] - 40.0;
+                    hasIat = true;
+                } else if (QueryEcmD2Signal_Locked(0x0038, raw) && raw >= 2000 && raw <= 4500) {
+                    iat = (raw * 0.1) - 273.15;
+                    hasIat = true;
+                }
+
+                // --- Secondary / Thermal / DPF / Voltage Metrics ---
+                bool firstCycle = (g_livePollCounter <= 2);
+                uint32_t slot = g_livePollCounter % 25;
+                bool refCoolant  = firstCycle || !fastMode || (slot == 1);
+                bool refBaro     = firstCycle || !fastMode || (slot == 5);
+                bool refBatt     = firstCycle || !fastMode || (slot == 9);
+                bool refAmbient  = firstCycle || !fastMode || (slot == 12);
+                bool refLoad     = firstCycle || !fastMode || (slot == 15);
+                bool refThrottle = firstCycle || !fastMode || (slot == 18);
+                bool refFuelTemp = firstCycle || !fastMode || (slot == 21);
+                bool refEgr      = firstCycle || !fastMode || (slot == 24);
+                bool refDpf      = firstCycle || !fastMode;
+
+                if (refCoolant) {
+                    if (IsObdPidSupported_Locked(0x05) && QueryObd2Pid_Locked(0x05, rx) && rx.size() >= 4) {
+                        g_liveCache.coolant = (double)rx[3] - 40.0;
+                        g_liveCache.hasCoolant = true;
+                    } else if (QueryEcmD2Signal_Locked(0x002C, raw) && raw >= 2000 && raw <= 4500) {
+                        g_liveCache.coolant = (raw * 0.1) - 273.15;
+                        g_liveCache.hasCoolant = true;
+                    }
+                }
+
+                if (refAmbient) {
+                    if (IsObdPidSupported_Locked(0x46) && QueryObd2Pid_Locked(0x46, rx) && rx.size() >= 4) {
+                        g_liveCache.ambient = (double)rx[3] - 40.0;
+                        g_liveCache.hasAmbient = true;
+                    } else if (QueryEcmD2Signal_Locked(0x00F3, raw) && raw >= 2130 && raw <= 3580) {
+                        g_liveCache.ambient = (raw * 0.1) - 273.15;
+                        g_liveCache.hasAmbient = true;
+                    } else if (QueryEcmD2Signal_Locked(0x00EE, raw) && raw >= 2130 && raw <= 3580) {
+                        g_liveCache.ambient = (raw * 0.1) - 273.15;
+                        g_liveCache.hasAmbient = true;
+                    }
+                }
+
+                if (refBatt) {
+                    double v = ReadHardwareBatteryVoltage_Locked();
+                    if (v >= 5.0 && v <= 20.0) {
+                        g_liveCache.batt = v;
+                        g_liveCache.hasBatt = true;
+                    } else if (IsObdPidSupported_Locked(0x42) && QueryObd2Pid_Locked(0x42, rx) && rx.size() >= 5) {
+                        double vb = ((rx[3] * 256) + rx[4]) / 1000.0;
+                        if (vb >= 5.0 && vb <= 20.0) { g_liveCache.batt = vb; g_liveCache.hasBatt = true; }
+                    } else if (QueryEcmDid22_Locked(0x1172, didData, 90) && !didData.empty()) {
+                        uint32_t bv = (didData.size() >= 2)
+                            ? (((uint32_t)didData[0] << 8) | didData[1])
+                            : (uint32_t)didData[0];
+                        double vb = (double)bv * (0.02 * 8192.0 / 2562.0);
+                        if (vb >= 5.0 && vb <= 20.0) { g_liveCache.batt = vb; g_liveCache.hasBatt = true; }
+                    } else if (QueryEcmD2Signal_Locked(0x002F, raw, 65)) {
+                        double vb = (double)raw * 0.02;
+                        if (vb >= 5.0 && vb <= 20.0) { g_liveCache.batt = vb; g_liveCache.hasBatt = true; }
+                    }
+                }
+
+                if (refBaro) {
+                    bool bUpd = false;
+                    if (IsObdPidSupported_Locked(0x33) && QueryObd2Pid_Locked(0x33, rx) && rx.size() >= 4) {
+                        int b = (int)rx[3] * 10;
+                        if (b >= 700 && b <= 1150) { g_liveCache.baro = b; g_liveCache.hasBaro = true; bUpd = true; }
+                    }
+                    if (!bUpd && QueryEcmDid22_Locked(0x1442, didData) && didData.size() >= 2) {
+                        int b = (int)(((uint16_t)didData[0] << 8) | didData[1]);
+                        if (b >= 70 && b <= 115) b *= 10;
+                        if (b >= 700 && b <= 1150) { g_liveCache.baro = b; g_liveCache.hasBaro = true; bUpd = true; }
+                    }
+                    if (!bUpd && QueryEcmD2Signal_Locked(0x0067, raw) && raw >= 700 && raw <= 1150) {
+                        g_liveCache.baro = (int)raw;
+                        g_liveCache.hasBaro = true;
+                    }
+                }
+
+                if (refLoad && IsObdPidSupported_Locked(0x04) && QueryObd2Pid_Locked(0x04, rx) && rx.size() >= 4) {
+                    g_liveCache.load = (double)rx[3] * 100.0 / 255.0;
+                    g_liveCache.hasLoad = true;
+                }
+
+                if (refThrottle) {
+                    if (IsObdPidSupported_Locked(0x11) && QueryObd2Pid_Locked(0x11, rx) && rx.size() >= 4) {
+                        g_liveCache.throttle = (double)rx[3] * 100.0 / 255.0;
+                        g_liveCache.hasThrottle = true;
+                    } else if (QueryEcmD2Signal_Locked(0x007C, raw) && raw >= -200 && raw <= 8600) {
+                        int clamped = (std::max)(0, (std::min)(8192, (int)raw));
+                        g_liveCache.throttle = clamped * 100.0 / 8192.0;
+                        g_liveCache.hasThrottle = true;
+                    }
+                }
+
+                if (refFuelTemp) {
+                    if (QueryEcmD2Signal_Locked(0x0064, raw) && raw >= 2130 && raw <= 4330) {
+                        g_liveCache.fuelTemp = (raw * 0.1) - 273.15;
+                        g_liveCache.hasFuelTemp = true;
+                    } else if (QueryEcmD2Signal_Locked(0x0062, raw) && raw >= 2130 && raw <= 4330) {
+                        g_liveCache.fuelTemp = (raw * 0.1) - 273.15;
+                        g_liveCache.hasFuelTemp = true;
+                    }
+                }
+
+                if (refEgr) {
+                    if (IsObdPidSupported_Locked(0x2C) && QueryObd2Pid_Locked(0x2C, rx) && rx.size() >= 4) {
+                        g_liveCache.egr = (double)rx[3] * 100.0 / 255.0;
+                        g_liveCache.hasEgr = true;
+                    } else if (QueryEcmDid22_Locked(0x0939, didData) && !didData.empty()) {
+                        g_liveCache.egr = (double)didData[0] * 100.0 / 255.0;
+                        g_liveCache.hasEgr = true;
+                    } else if (QueryEcmD2Signal_Locked(0x00C8, raw) && raw >= -200 && raw <= 8600) {
+                        int clamped = (std::max)(0, (std::min)(8192, (int)raw));
+                        g_liveCache.egr = clamped * 100.0 / 8192.0;
+                        g_liveCache.hasEgr = true;
+                    }
+                }
+
+                if (refDpf) {
+                    if (QueryEcmD2Signal_Locked(0x003F, raw) && raw >= -500 && raw <= 5000) {
+                        g_liveCache.dpfSoot = (std::max)(0.0, raw * 0.05);
+                        g_liveCache.hasDpfSoot = true;
+                    }
+                    if (QueryEcmD2Signal_Locked(0x00AE, raw) && raw >= -100 && raw <= 2000) {
+                        g_liveCache.dpfDiff = (double)(std::max)(0, (int)raw);
+                        g_liveCache.hasDpfDiff = true;
+                    }
+                    if (QueryEcmD2Signal_Locked(0x00A7, raw) && raw >= 2130 && raw <= 13000) {
+                        g_liveCache.dpfTemp = (raw * 0.1) - 273.15;
+                        g_liveCache.hasDpfTemp = true;
+                    }
+                }
+
+                hasCoolant  = g_liveCache.hasCoolant;  coolant  = g_liveCache.coolant;
+                hasAmbient  = g_liveCache.hasAmbient;  ambient  = g_liveCache.ambient;
+                hasBatt     = g_liveCache.hasBatt;     batt     = g_liveCache.batt;
+                hasBaro     = g_liveCache.hasBaro;     baro     = g_liveCache.baro;
+                hasLoad     = g_liveCache.hasLoad;     load     = g_liveCache.load;
+                hasThrottle = g_liveCache.hasThrottle; throttle = g_liveCache.throttle;
+                hasFuelTemp = g_liveCache.hasFuelTemp; fuelTemp = g_liveCache.fuelTemp;
+                hasEgr      = g_liveCache.hasEgr;      egr      = g_liveCache.egr;
+                hasDpfSoot  = g_liveCache.hasDpfSoot;  dpfSoot  = g_liveCache.dpfSoot;
+                hasDpfDiff  = g_liveCache.hasDpfDiff;  dpfDiff  = g_liveCache.dpfDiff;
+                hasDpfTemp  = g_liveCache.hasDpfTemp;  dpfTemp  = g_liveCache.dpfTemp;
+            }
+            }
         }
 
-        if (!hasHardware) {
+        if (abortedBusy) {
+            jsonResp = "{\"success\":false,\"errorCode\":\"SBL_BUSY\",\"error\":\"RAM-SBL bellek işlemi devam ediyor.\"}";
+        } else if (!hasHardware) {
             jsonResp = "{\"success\":false,\"error\":\"Araç veya J2534 donanımı bağlı değil. Lütfen önce bağlanın.\"}";
         } else {
-            std::string reqMode = GetJsonString(body, "mode");
-            bool fastMode = (reqMode == "tuning" || reqMode == "fast");
-            ULONGLONG tStart = GetTickCount64();
-            std::vector<uint8_t> rx;
-
-            bool hasRpm = false, hasSpeed = false, hasCoolant = false, hasIat = false;
-            bool hasAmbient = false, hasBatt = false, hasRail = false, hasBoost = false;
-            bool hasLoad = false, hasThrottle = false, hasMaf = false, hasPedal = false;
-
-            double rpm = 0.0, speed = 0.0, coolant = 0.0, iat = 0.0;
-            double ambient = 0.0, batt = 0.0, rail = 0.0, boost = 0.0;
-            double load = 0.0, throttle = 0.0, maf = 0.0, pedal = 0.0;
-
-            // Core tuning PIDs (always queried in both standard and fast tuning mode)
-            if (QueryObd2Pid(0x0C, rx) && rx.size() >= 5) { rpm = ((rx[3] * 256) + rx[4]) / 4.0; hasRpm = true; }
-            if (QueryObd2Pid(0x0D, rx) && rx.size() >= 4) { speed = (double)rx[3]; hasSpeed = true; }
-            if (QueryObd2Pid(0x0B, rx) && rx.size() >= 4) { boost = (double)rx[3] * 10.0; hasBoost = true; }
-            if (QueryObd2Pid(0x23, rx) && rx.size() >= 5) { rail = ((rx[3] * 256) + rx[4]) * 0.1; hasRail = true; }
-            if (QueryObd2Pid(0x10, rx) && rx.size() >= 5) { maf = ((rx[3] * 256) + rx[4]) / 100.0; hasMaf = true; }
-            if (QueryObd2Pid(0x49, rx) && rx.size() >= 4) { pedal = (double)rx[3] * 100.0 / 255.0; hasPedal = true; }
-            if (QueryObd2Pid(0x0F, rx) && rx.size() >= 4) { iat = (double)rx[3] - 40.0; hasIat = true; }
-
-            if (!fastMode) {
-                if (QueryObd2Pid(0x05, rx) && rx.size() >= 4) { coolant = (double)rx[3] - 40.0; hasCoolant = true; }
-                if (QueryObd2Pid(0x46, rx) && rx.size() >= 4) { ambient = (double)rx[3] - 40.0; hasAmbient = true; }
-                if (QueryObd2Pid(0x42, rx) && rx.size() >= 5) { batt = ((rx[3] * 256) + rx[4]) / 1000.0; hasBatt = true; }
-                if (QueryObd2Pid(0x04, rx) && rx.size() >= 4) { load = (double)rx[3] * 100.0 / 255.0; hasLoad = true; }
-                if (QueryObd2Pid(0x11, rx) && rx.size() >= 4) { throttle = (double)rx[3] * 100.0 / 255.0; hasThrottle = true; }
-            }
-
             ULONGLONG pollMs = GetTickCount64() - tStart;
             std::ostringstream ss;
             ss << "{\"success\":true,\"mode\":\"" << (fastMode ? "tuning" : "full") << "\",\"poll_ms\":" << pollMs << ",\"metrics\":{";
-            if (hasRpm) ss << "\"rpm\":" << (int)rpm << ","; else ss << "\"rpm\":null,";
-            if (hasSpeed) ss << "\"speed_kmh\":" << (int)speed << ","; else ss << "\"speed_kmh\":null,";
-            if (hasCoolant) ss << "\"coolant_temp\":" << (int)coolant << ","; else ss << "\"coolant_temp\":null,";
-            if (hasAmbient) ss << "\"ambient_temp\":" << (int)ambient << ","; else ss << "\"ambient_temp\":null,";
-            if (hasIat) ss << "\"intake_temp\":" << (int)iat << ","; else ss << "\"intake_temp\":null,";
+            if (hasRpm) ss << "\"rpm\":" << (int)(rpm + 0.5) << ","; else ss << "\"rpm\":null,";
+            if (hasSpeed) ss << "\"speed_kmh\":" << (int)(speed + 0.5) << ","; else ss << "\"speed_kmh\":null,";
+            if (hasCoolant) ss << "\"coolant_temp\":" << (int)std::round(coolant) << ","; else ss << "\"coolant_temp\":null,";
+            if (hasAmbient) ss << "\"ambient_temp\":" << std::fixed << std::setprecision(1) << ambient << ","; else ss << "\"ambient_temp\":null,";
+            if (hasIat) ss << "\"intake_temp\":" << (int)std::round(iat) << ","; else ss << "\"intake_temp\":null,";
             if (hasBatt) ss << "\"battery_voltage\":" << std::fixed << std::setprecision(1) << batt << ","; else ss << "\"battery_voltage\":null,";
             if (hasRail) ss << "\"rail_pressure\":" << std::fixed << std::setprecision(1) << rail << ","; else ss << "\"rail_pressure\":null,";
-            if (hasBoost) ss << "\"boost_actual\":" << (int)boost << ","; else ss << "\"boost_actual\":null,";
-            if (hasMaf) ss << "\"maf_gps\":" << std::fixed << std::setprecision(2) << maf << ","; else ss << "\"maf_gps\":null,";
+            if (hasBoost) {
+                ss << "\"boost_actual\":" << (int)(boost + 0.5) << ",";
+                ss << "\"boost_abs_mbar\":" << (int)(boost + 0.5) << ",";
+                ss << "\"boost_rel_bar\":" << std::fixed << std::setprecision(2) << ((boost - (double)baro) / 1000.0) << ",";
+            } else {
+                ss << "\"boost_actual\":null,\"boost_abs_mbar\":null,\"boost_rel_bar\":null,";
+            }
+            if (hasBoostTgt) ss << "\"boost_target\":" << (int)(boostTgt + 0.5) << ","; else ss << "\"boost_target\":null,";
+            if (hasBaro || hasBoost) ss << "\"baro_mbar\":" << baro << ","; else ss << "\"baro_mbar\":null,";
+            if (hasMaf) {
+                ss << "\"maf_gps\":" << std::fixed << std::setprecision(2) << maf << ",";
+                if (hasRpm && rpm > 200.0) {
+                    ss << "\"maf_mg_str\":" << std::fixed << std::setprecision(1) << ((maf * 30000.0) / rpm) << ",";
+                } else {
+                    ss << "\"maf_mg_str\":null,";
+                }
+            } else {
+                ss << "\"maf_gps\":null,\"maf_mg_str\":null,";
+            }
             if (hasPedal) ss << "\"pedal_pos\":" << std::fixed << std::setprecision(1) << pedal << ","; else ss << "\"pedal_pos\":null,";
             if (hasLoad) ss << "\"engine_load\":" << std::fixed << std::setprecision(1) << load << ","; else ss << "\"engine_load\":null,";
             if (hasThrottle) ss << "\"throttle_pos\":" << std::fixed << std::setprecision(1) << throttle << ","; else ss << "\"throttle_pos\":null,";
-            ss << "\"boost_target\":null,";
-            ss << "\"fuel_temp\":null,";
-            ss << "\"dpf_soot\":null,";
-            ss << "\"dpf_diff_press\":null,";
-            ss << "\"dpf_temp\":null,";
+            if (hasFuelTemp) ss << "\"fuel_temp\":" << std::fixed << std::setprecision(1) << fuelTemp << ","; else ss << "\"fuel_temp\":null,";
+            if (hasEgr) ss << "\"egr_pct\":" << std::fixed << std::setprecision(1) << egr << ","; else ss << "\"egr_pct\":null,";
+            if (hasDpfSoot) ss << "\"dpf_soot\":" << std::fixed << std::setprecision(1) << dpfSoot << ","; else ss << "\"dpf_soot\":null,";
+            if (hasDpfDiff) ss << "\"dpf_diff_press\":" << (int)(dpfDiff + 0.5) << ","; else ss << "\"dpf_diff_press\":null,";
+            if (hasDpfTemp) ss << "\"dpf_temp\":" << (int)std::round(dpfTemp) << ","; else ss << "\"dpf_temp\":null,";
             ss << "\"trans_temp\":null,";
-            ss << "\"gear_engaged\":null";
+            if (hasRpm && hasSpeed) {
+                std::string gStr = CalculateV50ManualGear(speed, rpm, false, false);
+                ss << "\"gear_engaged\":\"" << gStr << "\",";
+            } else {
+                ss << "\"gear_engaged\":null,";
+            }
+            if (hasAmbient) ss << "\"0x3001\":" << std::fixed << std::setprecision(1) << ambient; else ss << "\"0x3001\":null";
             ss << "}}";
             jsonResp = ss.str();
         }
@@ -9178,20 +11285,36 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
         bool hasHardware = false;
         std::vector<uint8_t> rx;
         bool ok = false;
+        std::vector<uint8_t> req = { 0x2E, 0x02, 0x01 };
+        bool imaFormatOk = true;
+        int imaCount = 0;
+        for (int i = 1; i <= 5; i++) {
+            std::string code = ToUpperAscii(GetJsonString(body, "cyl" + std::to_string(i)));
+            if (!code.empty()) {
+                if (code.size() < 6 || code.size() > 10) { imaFormatOk = false; break; }
+                for (char c : code) {
+                    if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'))) { imaFormatOk = false; break; }
+                    req.push_back((uint8_t)c);
+                }
+                if (!imaFormatOk) break;
+                imaCount++;
+            }
+        }
+        if (!imaFormatOk || imaCount == 0) {
+            SendHttpResponse(sock, "application/json", "{\"success\":false,\"error\":\"IMA kodları 6..10 karakterlik [A-Z0-9] biçiminde olmalıdır.\"}");
+            return;
+        }
         {
             std::lock_guard<std::mutex> lock(g_vciMutex);
             hasHardware = (g_vci.isConnected && !g_vci.isSimulator && g_vci.channelHsCan);
             if (hasHardware) {
-                std::vector<uint8_t> req = { 0x2E, 0x02, 0x01 };
-                for (int i = 1; i <= 5; i++) {
-                    std::string code = GetJsonString(body, "cyl" + std::to_string(i));
-                    if (!code.empty()) {
-                        for (char c : code) req.push_back((uint8_t)c);
-                    }
+                std::string stCode, stErr;
+                if (!VerifySafeVehicleState_Locked(true, stCode, stErr)) {
+                    SendHttpResponse(sock, "application/json",
+                        "{\"success\":false,\"errorCode\":\"" + EscapeJson(stCode) + "\",\"error\":\"" + EscapeJson(stErr) + "\"}");
+                    return;
                 }
-                if (req.size() > 3) {
-                    ok = SendReceiveIsoTp_Locked(0x7E0, 0x7E8, req, rx, 350) && !rx.empty() && rx[0] == 0x6E;
-                }
+                ok = SendReceiveIsoTp_Locked(0x7E0, 0x7E8, req, rx, 350) && !rx.empty() && rx[0] == 0x6E;
             }
         }
         if (!hasHardware) {
@@ -9215,15 +11338,22 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
         if (!currentVin.empty()) {
             std::lock_guard<std::mutex> clk(g_carMutex);
             g_car.vin = currentVin;
-            jsonResp = "{\"success\":true,\"vin\":\"" + currentVin + "\"}";
+            jsonResp = "{\"success\":true,\"vin\":\"" + EscapeJson(currentVin) + "\"}";
         } else {
             jsonResp = "{\"success\":false,\"error\":\"Araçtan şasi (VIN) numarası okunamadı. Kontak Konum II açık ve donanım bağlı olmalıdır.\"}";
         }
     }
     else if (endpoint == "/api/write_vin") {
-        std::string newVin = GetJsonString(body, "vin");
-        if (newVin.length() != 17) {
-            jsonResp = "{\"success\":false,\"error\":\"VIN tam olarak 17 karakter olmalıdır.\"}";
+        std::string newVin = ToUpperAscii(GetJsonString(body, "vin"));
+        bool vinValid = (newVin.length() == 17);
+        for (size_t i = 0; i < newVin.length() && vinValid; i++) {
+            char c = newVin[i];
+            bool okCh = (c >= '0' && c <= '9') || (c >= 'A' && c <= 'H') || (c >= 'J' && c <= 'N') ||
+                        c == 'P' || (c >= 'R' && c <= 'Z');
+            if (!okCh) vinValid = false;
+        }
+        if (!vinValid) {
+            jsonResp = "{\"success\":false,\"error\":\"VIN tam olarak 17 karakter olmalıdır (yalnızca geçerli ISO 3779 karakterleri: A-H, J-N, P, R-Z, 0-9).\"}";
         } else {
             bool hasHardware = false;
             bool ok = false;
@@ -9232,6 +11362,12 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
                 std::lock_guard<std::mutex> lock(g_vciMutex);
                 hasHardware = (g_vci.isConnected && !g_vci.isSimulator && g_vci.channelHsCan);
                 if (hasHardware) {
+                    std::string stCode, stErr;
+                    if (!VerifySafeVehicleState_Locked(true, stCode, stErr)) {
+                        SendHttpResponse(sock, "application/json",
+                            "{\"success\":false,\"errorCode\":\"" + EscapeJson(stCode) + "\",\"error\":\"" + EscapeJson(stErr) + "\"}");
+                        return;
+                    }
                     std::vector<uint8_t> req = { 0x2E, 0xF1, 0x90 };
                     for (char c : newVin) req.push_back((uint8_t)c);
                     ok = SendReceiveIsoTp_Locked(0x7E0, 0x7E8, req, rx, 400) && !rx.empty() && rx[0] == 0x6E;
@@ -9375,6 +11511,13 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
             hasHardware = (g_vci.isConnected && !g_vci.isSimulator && g_vci.channelHsCan);
             hasMsCan = g_vci.hasMsCan;
             if (hasHardware && (!useMsCan || hasMsCan)) {
+                bool reqEngineOff = (routine == "epb_open" || routine == "eta_adapt" || routine == "tcm_adapt" || routine == "fuel_bleed");
+                std::string stCode, stErr;
+                if (!VerifySafeVehicleState_Locked(reqEngineOff, stCode, stErr)) {
+                    SendHttpResponse(sock, "application/json",
+                        "{\"success\":false,\"errorCode\":\"" + EscapeJson(stCode) + "\",\"error\":\"" + EscapeJson(stErr) + "\"}");
+                    return;
+                }
                 std::vector<uint8_t> sessRx;
                 SendReceiveIsoTpOnBus_Locked(useMsCan, txId, rxId, { 0x10, 0x03 }, sessRx, 200);
                 ok = SendReceiveIsoTpOnBus_Locked(useMsCan, txId, rxId, cmd, rx, 350) && !rx.empty() && rx[0] == 0x71;
@@ -9458,6 +11601,12 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
             hasHardware = (g_vci.isConnected && !g_vci.isSimulator && g_vci.channelHsCan);
             hasMsCan = g_vci.hasMsCan;
             if (hasHardware && (!useMsCan || hasMsCan)) {
+                std::string stCode, stErr;
+                if (!VerifySafeVehicleState_Locked(false, stCode, stErr)) {
+                    SendHttpResponse(sock, "application/json",
+                        "{\"success\":false,\"errorCode\":\"" + EscapeJson(stCode) + "\",\"error\":\"" + EscapeJson(stErr) + "\"}");
+                    return;
+                }
                 std::vector<uint8_t> sessRx;
                 SendReceiveIsoTpOnBus_Locked(useMsCan, txId, rxId, { 0x10, 0x03 }, sessRx, 150);
                 uint8_t hi = (uint8_t)((ioid >> 8) & 0xFF);
@@ -9769,6 +11918,15 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
             std::string replyHex = "";
             {
                 std::lock_guard<std::mutex> lock(g_vciMutex);
+                if (targetId == 0x000FFFFE && !txBytes.empty() &&
+                    (txBytes[0] == 0xFF || (txBytes.size() >= 2 && txBytes[1] == 0x86))) {
+                    std::string stCode, stErr;
+                    if (!VerifySafeVehicleState_Locked(true, stCode, stErr)) {
+                        SendHttpResponse(sock, "application/json",
+                            "{\"success\":false,\"errorCode\":\"" + EscapeJson(stCode) + "\",\"error\":\"" + EscapeJson(stErr) + "\"}");
+                        return;
+                    }
+                }
                 if (isKLine) {
                     DrainRxBufferOnChannel_Locked(g_vci.channelKLine);
                     PASSTHRU_MSG tx;
@@ -10009,6 +12167,7 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
             std::string baseSource = "";
             bool hasBaseline = false;
             bool baselineReadOnly = false;
+            bool pjbDryIntegrityFailed = false;
 
             {
                 std::lock_guard<std::mutex> vlock(g_vciMutex);
@@ -10046,9 +12205,11 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
                                     baselineReadOnly = true;
                                     hasBaseline = true;
                                 } else {
+                                    pjbDryIntegrityFailed = true;
                                     jsonResp = "{\"success\":false,\"errorCode\":\"PJB_INTEGRITY_FAILED\",\"readOnlySession\":true,\"error\":\"" + EscapeJson(acqErr) + "\"}";
                                 }
                             } else {
+                                pjbDryIntegrityFailed = true;
                                 jsonResp = "{\"success\":false,\"errorCode\":\"PJB_INTEGRITY_FAILED\",\"readOnlySession\":true,\"error\":\"PJB 0x4F second B9 FC acquisition failed during dry-run.\"}";
                             }
                         }
@@ -10056,7 +12217,7 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
                 }
             }
 
-            if (!hasBaseline) {
+            if (!hasBaseline && !pjbDryIntegrityFailed) {
                 std::string srcPath, srcDesc, secErr;
                 if (LoadLocalP1BackupSector0(origSector, srcPath, srcDesc, secErr)) {
                     baseSource = srcDesc;
@@ -10135,9 +12296,14 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
             }
             std::vector<uint8_t> finalCc142;
             bool ok = false;
-            {
-                std::lock_guard<std::mutex> vlock(g_vciMutex);
-                ok = ExecuteP1Sector0CarConfigWrite_Locked(pinBytes, updates, allowCriticalHw, allowUnmeasuredVoltage, finalCc142, jsonResp);
+            if (g_sblBusy.exchange(true)) {
+                jsonResp = "{\"success\":false,\"errorCode\":\"SBL_BUSY\",\"error\":\"Zaten devam eden bir RAM-SBL / CarConfig yazma işlemi var.\"}";
+            } else {
+                struct SblBusyGuard { ~SblBusyGuard() { g_sblBusy.store(false); } } busyGuard;
+                {
+                    std::lock_guard<std::mutex> vlock(g_vciMutex);
+                    ok = ExecuteP1Sector0CarConfigWrite_Locked(pinBytes, updates, allowCriticalHw, allowUnmeasuredVoltage, finalCc142, jsonResp);
+                }
             }
             if (ok && finalCc142.size() == 142 && finalCc142[0] == 0x8C) {
                 std::lock_guard<std::mutex> clk(g_carMutex);
@@ -10182,7 +12348,10 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
                 if (!MapUiFeatureToP1ByteUpdate(feature, val, 0x01, dummyIdx, dummyRaw)) {
                     jsonResp = "{\"success\":false,\"error\":\"Parametre [" + EscapeJson(feature) +
                                "] henüz P1 CarConfig ($C100..$C18D) tablosunda doğrulanmış bir bayta eşlenmediği için güvenlik gereği durduruldu.\"}";
+                } else if (g_sblBusy.exchange(true)) {
+                    jsonResp = "{\"success\":false,\"errorCode\":\"SBL_BUSY\",\"error\":\"Zaten devam eden bir RAM-SBL / CarConfig yazma işlemi var.\"}";
                 } else {
+                    struct SblBusyGuard { ~SblBusyGuard() { g_sblBusy.store(false); } } busyGuard;
                     std::vector<uint8_t> finalCc142;
                     bool ok = false;
                     {
@@ -10251,7 +12420,10 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
             ss << "{\"success\":false,\"error\":\"INCOMPATIBLE_MODEL: [" << EscapeJson(feature)
                << "] parametresi Volvo " << EscapeJson(plat) << " platformunda desteklenmemektedir.\"}";
             jsonResp = ss.str();
+        } else if (g_sblBusy.exchange(true)) {
+            jsonResp = "{\"success\":false,\"errorCode\":\"SBL_BUSY\",\"error\":\"Zaten devam eden bir RAM-SBL / CarConfig yazma işlemi var.\"}";
         } else {
+            struct SblBusyGuard { ~SblBusyGuard() { g_sblBusy.store(false); } } busyGuard;
             bool hasHw = false;
             std::string failReason = "";
             uint16_t crc = 0;
@@ -10259,8 +12431,11 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
             {
                 std::lock_guard<std::mutex> vlock(g_vciMutex);
                 hasHw = (g_vci.isConnected && !g_vci.isSimulator && g_vci.channelHsCan);
+                std::string stCode, stErr;
                 if (!hasHw) {
                     failReason = "Araç veya J2534 donanımı bağlı değil. Fiziksel CEM bağlantısı olmadan EEPROM yazımı yapılmaz.";
+                } else if (!VerifySafeVehicleState_Locked(true, stCode, stErr)) {
+                    failReason = stErr;
                 } else {
                     std::vector<uint8_t> rx;
                     bool busSilenced = false;
@@ -10347,9 +12522,9 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
                 }
                 std::ostringstream ss;
                 ss << "{\"success\":true,";
-                ss << "\"feature\":\"" << feature << "\",";
+                ss << "\"feature\":\"" << EscapeJson(feature) << "\",";
                 ss << "\"value\":" << val << ",";
-                ss << "\"platform\":\"" << plat << "\",";
+                ss << "\"platform\":\"" << EscapeJson(plat) << "\",";
                 ss << "\"voltage\":" << std::fixed << std::setprecision(1) << volt << ",";
                 ss << "\"crc16\":\"0x" << std::hex << std::uppercase << std::setw(4) << std::setfill('0') << crc << "\",";
                 ss << "\"securityStatus\":\"SECURITY_ACCESS_GRANTED (0x67)\",";
@@ -10418,7 +12593,7 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
                     if (SendReceiveIsoTp_Locked(0x726, 0x72E, { 0x22, (uint8_t)(did >> 8), (uint8_t)(did & 0xFF) }, rx, 250) && rx.size() > 3 && rx[0] == 0x62) {
                         ok = true;
                         std::string hex;
-                        for (size_t i = 3; i < rx.size(); i++) { char b[4]; sprintf(b, "%02X ", rx[i]); hex += b; }
+                        for (size_t i = 3; i < rx.size(); i++) { char b[8]; sprintf(b, "%02X ", rx[i]); hex += b; }
                         okMsg = "CEM [" + op + "] ham yanıtı (0x62): " + hex;
                     } else {
                         std::string nrc = FormatUdsNrc(rx);
@@ -10520,11 +12695,12 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
         std::string memKind = GetJsonString(body, "memKind");
         std::string pinCode = GetJsonString(body, "pin");
         std::string dataB64 = GetJsonString(body, "dataBase64");
-        std::string fileName = UnescapeJsonString(GetJsonString(body, "fileName"));
+        std::string fileName = GetJsonString(body, "fileName");
         bool allowUnmeasuredVoltage = GetJsonBool(body, "allowUnmeasuredVoltage", false);
-        bool autoFixChecksums = GetJsonBool(body, "autoFixChecksums", true);
+        bool autoFixChecksums = GetJsonBool(body, "autoFixChecksums", false);
+        bool allowPblMismatch = GetJsonBool(body, "allowPblMismatch", false);
         bool dryRun = GetJsonBool(body, "dryRun", false);
-        std::string fastRefRelPath = UnescapeJsonString(GetJsonString(body, "fastRefRelPath"));
+        std::string fastRefRelPath = GetJsonString(body, "fastRefRelPath");
 
         std::vector<uint8_t> uploadedData;
         SblEcuTargetSpec spec;
@@ -10534,6 +12710,8 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
             jsonResp = "{\"success\":false,\"error\":\"ECM yazma için bellek türü 'flash' (2.0 MB) veya 'cal' (256 KB) olmalıdır.\"}";
         } else if (targetKey != "ecm_hs" && memKind != "eeprom" && memKind != "flash") {
             jsonResp = "{\"success\":false,\"error\":\"Yazma için bellek türü 'eeprom' veya 'flash' olmalıdır.\"}";
+        } else if (dataB64.size() > 3200000U) {
+            jsonResp = "{\"success\":false,\"error\":\"Base64 veri boyutu izin verilen sınırı (3.2 MB) aşıyor.\"}";
         } else if (dataB64.empty() || !Base64Decode(dataB64, uploadedData) || uploadedData.empty()) {
             jsonResp = "{\"success\":false,\"error\":\"Geçerli Base64 .bin/.fls dosya verisi sağlanmalıdır.\"}";
         } else {
@@ -10574,7 +12752,7 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
                 }
                 if (preOk) {
                     std::string startErr;
-                    if (StartSblWriteJob(targetKey, memKind, pinBytes, uploadedData, fileName, allowUnmeasuredVoltage, autoFixChecksums, fastRefRelPath, startErr)) {
+                    if (StartSblWriteJob(targetKey, memKind, pinBytes, std::move(uploadedData), fileName, allowUnmeasuredVoltage, autoFixChecksums, allowPblMismatch, fastRefRelPath, startErr)) {
                         std::lock_guard<std::mutex> lk(g_sblJobMutex);
                         jsonResp = "{\"success\":true,\"started\":true,\"jobId\":" + std::to_string(g_sblJob.jobId) + "}";
                     } else {
@@ -10624,7 +12802,7 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
             return a.sortTime > b.sortTime;
         });
         std::ostringstream ss;
-        ss << "{\"success\":true,\"rootDir\":\"" << EscapeJson(rootDir) << "\",\"files\":[";
+        ss << "{\"success\":true,\"rootDir\":\"backups\",\"files\":[";
         for (size_t i = 0; i < files.size(); i++) {
             if (i > 0) ss << ",";
             ss << "{\"relPath\":\"" << EscapeJson(files[i].relPath)
@@ -10671,7 +12849,7 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
         std::string targetReq = GetJsonString(body, "target");
         std::string preferredTarget = GetJsonString(body, "preferredTarget");
         std::string memKindReq = GetJsonString(body, "memKind");
-        std::string fileName = UnescapeJsonString(GetJsonString(body, "fileName"));
+        std::string fileName = GetJsonString(body, "fileName");
         std::string dataB64 = GetJsonString(body, "dataBase64");
         bool saveToBackups = GetJsonBool(body, "saveToBackups", false);
 
@@ -10700,7 +12878,7 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
                     std::string savedRelPath = "";
                     bool saveOk = true;
                     std::string saveErr;
-                    if (saveToBackups) {
+                    if (saveToBackups && dryOk) {
                         SblEcuTargetSpec sp;
                         std::string tgtTag = GetSblTargetSpec(resImg.targetKey, sp) ? sp.fileTag : resImg.targetKey;
                         std::string memTag = (resImg.memKind == "flash") ? "FLASH" : ((resImg.memKind == "cal") ? "CAL" : "EEPROM");
@@ -10744,7 +12922,7 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
         }
     }
     else if (endpoint == "/api/cem_p1_load_external") {
-        std::string fileName = UnescapeJsonString(GetJsonString(body, "fileName"));
+        std::string fileName = GetJsonString(body, "fileName");
         std::string dataB64 = GetJsonString(body, "dataBase64");
 
         std::vector<uint8_t> raw;
@@ -10816,7 +12994,7 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
         }
     }
     else if (endpoint == "/api/cem_p1_patch_external") {
-        std::string fileName = UnescapeJsonString(GetJsonString(body, "fileName"));
+        std::string fileName = GetJsonString(body, "fileName");
         std::string dataB64 = GetJsonString(body, "dataBase64");
         bool allowCriticalHw = GetJsonBool(body, "allowCriticalHw", false);
         bool dryRun = GetJsonBool(body, "dryRun", false);
@@ -10844,7 +13022,7 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
         std::string targetKey = GetJsonString(body, "target");
         std::string memKind = GetJsonString(body, "memKind");
         std::string baseRel = GetJsonString(body, "baselineRelPath");
-        std::string fileName = UnescapeJsonString(GetJsonString(body, "fileName"));
+        std::string fileName = GetJsonString(body, "fileName");
         std::string dataB64 = GetJsonString(body, "dataBase64");
 
         std::vector<uint8_t> bufData, baseData;
@@ -10962,7 +13140,7 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
         std::string targetKey = GetJsonString(body, "target");
         std::string memKind = GetJsonString(body, "memKind");
         std::string baseRel = GetJsonString(body, "baselineRelPath");
-        std::string fileName = UnescapeJsonString(GetJsonString(body, "fileName"));
+        std::string fileName = GetJsonString(body, "fileName");
         std::string dataB64 = GetJsonString(body, "dataBase64");
 
         std::vector<uint8_t> bufData, baseData;
@@ -11043,19 +13221,41 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
     SendHttpResponse(sock, "application/json", jsonResp);
 }
 
-// Client HTTP Connection Processor (Handles fragmented TCP bodies via Content-Length + OPTIONS preflight)
+// Client HTTP Connection Processor (Strict loopback Host/Origin/CSRF/Method/Size/Deadline guards)
 void ProcessClient(SOCKET clientSock) {
-    DWORD rcvTimeout = 15000;
-    setsockopt(clientSock, SOL_SOCKET, SO_RCVTIMEO, (const char*)&rcvTimeout, sizeof(rcvTimeout));
+    struct ClientCountGuard {
+        ~ClientCountGuard() { g_activeHttpClients.fetch_sub(1); }
+    };
+    int curClients = g_activeHttpClients.fetch_add(1) + 1;
+    ClientCountGuard countGuard;
+    if (curClients > 16) {
+        SendHttpResponse(clientSock, "application/json",
+            "{\"success\":false,\"error\":\"Sunucu yoğun (en fazla 16 eşzamanlı bağlantı).\"}",
+            "HTTP/1.1 503 Service Unavailable");
+        closesocket(clientSock);
+        return;
+    }
+
+    DWORD ioTimeout = 15000;
+    setsockopt(clientSock, SOL_SOCKET, SO_RCVTIMEO, (const char*)&ioTimeout, sizeof(ioTimeout));
+    setsockopt(clientSock, SOL_SOCKET, SO_SNDTIMEO, (const char*)&ioTimeout, sizeof(ioTimeout));
 
     std::string request;
     char buf[4096];
     size_t headerEnd = std::string::npos;
     size_t sepLen = 0;
     size_t contentLength = 0;
+    bool hasContentLength = false;
+    const size_t MAX_HDR_BYTES = 16 * 1024;
     const size_t MAX_REQ_BYTES = 12 * 1024 * 1024;
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
 
     while (request.size() < MAX_REQ_BYTES) {
+        if (std::chrono::steady_clock::now() > deadline) {
+            SendHttpResponse(clientSock, "text/plain", "Request Timeout", "HTTP/1.1 408 Request Timeout");
+            closesocket(clientSock);
+            return;
+        }
         int recvd = recv(clientSock, buf, sizeof(buf), 0);
         if (recvd <= 0) break;
         request.append(buf, (size_t)recvd);
@@ -11070,17 +13270,41 @@ void ProcessClient(SOCKET clientSock) {
                 if (p != std::string::npos) {
                     headerEnd = p;
                     sepLen = 2;
+                } else if (request.size() > MAX_HDR_BYTES) {
+                    SendHttpResponse(clientSock, "text/plain", "Headers Too Large", "HTTP/1.1 431 Request Header Fields Too Large");
+                    closesocket(clientSock);
+                    return;
                 }
             }
             if (headerEnd != std::string::npos) {
-                std::string hdrLower = request.substr(0, headerEnd);
-                std::transform(hdrLower.begin(), hdrLower.end(), hdrLower.begin(), [](unsigned char c){ return (char)std::tolower(c); });
-                size_t clPos = hdrLower.find("content-length:");
-                if (clPos != std::string::npos) {
-                    size_t vPos = clPos + 15;
-                    while (vPos < hdrLower.size() && (hdrLower[vPos] == ' ' || hdrLower[vPos] == '\t')) vPos++;
-                    contentLength = (size_t)strtoul(hdrLower.c_str() + vPos, NULL, 10);
-                    if (contentLength > MAX_REQ_BYTES) contentLength = MAX_REQ_BYTES;
+                if (headerEnd > MAX_HDR_BYTES) {
+                    SendHttpResponse(clientSock, "text/plain", "Headers Too Large", "HTTP/1.1 431 Request Header Fields Too Large");
+                    closesocket(clientSock);
+                    return;
+                }
+                std::istringstream hss(request.substr(0, headerEnd));
+                std::string hline;
+                std::getline(hss, hline); // skip request line
+                while (std::getline(hss, hline)) {
+                    if (!hline.empty() && hline.back() == '\r') hline.pop_back();
+                    std::string low = ToLowerAscii(hline);
+                    if (low.compare(0, 15, "content-length:") == 0) {
+                        std::string val = hline.substr(15);
+                        size_t s0 = val.find_first_not_of(" \t");
+                        if (s0 != std::string::npos) {
+                            char* endp = NULL;
+                            unsigned long long parsed = _strtoui64(val.c_str() + s0, &endp, 10);
+                            if (endp == val.c_str() + s0 || parsed > (unsigned long long)MAX_REQ_BYTES) {
+                                SendHttpResponse(clientSock, "application/json",
+                                    "{\"success\":false,\"error\":\"İstek gövdesi çok büyük (> 12 MB).\"}",
+                                    "HTTP/1.1 413 Payload Too Large");
+                                closesocket(clientSock);
+                                return;
+                            }
+                            contentLength = (size_t)parsed;
+                            hasContentLength = true;
+                        }
+                    }
                 }
             }
         }
@@ -11091,18 +13315,26 @@ void ProcessClient(SOCKET clientSock) {
         }
     }
 
-    if (request.empty()) {
+    if (request.empty() || headerEnd == std::string::npos) {
+        closesocket(clientSock);
+        return;
+    }
+
+    if (hasContentLength && (request.size() - (headerEnd + sepLen)) < contentLength) {
+        SendHttpResponse(clientSock, "application/json",
+            "{\"success\":false,\"error\":\"Eksik/kesilmiş HTTP isteği.\"}",
+            "HTTP/1.1 400 Bad Request");
         closesocket(clientSock);
         return;
     }
 
     size_t firstSpace = request.find(' ');
-    if (firstSpace == std::string::npos) {
+    if (firstSpace == std::string::npos || firstSpace > headerEnd) {
         closesocket(clientSock);
         return;
     }
     size_t secondSpace = request.find(' ', firstSpace + 1);
-    if (secondSpace == std::string::npos) {
+    if (secondSpace == std::string::npos || secondSpace > headerEnd) {
         closesocket(clientSock);
         return;
     }
@@ -11112,25 +13344,95 @@ void ProcessClient(SOCKET clientSock) {
     size_t qPos = path.find('?');
     if (qPos != std::string::npos) path = path.substr(0, qPos);
 
-    if (method == "OPTIONS") {
-        SendHttpResponse(clientSock, "text/plain", "", "HTTP/1.1 204 No Content");
+    // Parse HTTP headers (case-insensitive keys)
+    std::map<std::string, std::string> hdrs;
+    {
+        std::istringstream hss(request.substr(0, headerEnd));
+        std::string hline;
+        std::getline(hss, hline); // skip request line
+        while (std::getline(hss, hline)) {
+            if (!hline.empty() && hline.back() == '\r') hline.pop_back();
+            size_t col = hline.find(':');
+            if (col == std::string::npos) continue;
+            std::string k = ToLowerAscii(hline.substr(0, col));
+            size_t v0 = hline.find_first_not_of(" \t", col + 1);
+            std::string v = (v0 == std::string::npos) ? "" : hline.substr(v0);
+            size_t v1 = v.find_last_not_of(" \t");
+            if (v1 != std::string::npos) v = v.substr(0, v1 + 1);
+            hdrs[k] = v;
+        }
+    }
+
+    // Strict loopback Host header validation (blocks DNS rebinding)
+    const std::string pStr = std::to_string(g_listenPort);
+    const std::string okHost1 = "127.0.0.1:" + pStr;
+    const std::string okHost2 = "localhost:" + pStr;
+    std::string hostVal = ToLowerAscii(hdrs["host"]);
+    if (hostVal != okHost1 && hostVal != okHost2) {
+        SendHttpResponse(clientSock, "text/plain", "Forbidden Host", "HTTP/1.1 403 Forbidden");
         closesocket(clientSock);
         return;
     }
 
-    std::string reqBody = "";
-    if (headerEnd != std::string::npos) {
-        reqBody = request.substr(headerEnd + sepLen);
-        if (contentLength > 0 && reqBody.size() > contentLength) {
-            reqBody.resize(contentLength);
-        }
+    if (method == "OPTIONS") {
+        SendHttpResponse(clientSock, "text/plain", "", "HTTP/1.1 403 Forbidden");
+        closesocket(clientSock);
+        return;
+    }
+
+    std::string reqBody = request.substr(headerEnd + sepLen);
+    if (contentLength > 0 && reqBody.size() > contentLength) {
+        reqBody.resize(contentLength);
     }
 
     if (path.rfind("/api/", 0) == 0) {
+        if (method != "POST") {
+            SendHttpResponse(clientSock, "application/json",
+                "{\"success\":false,\"error\":\"Yalnızca POST desteklenir.\"}",
+                "HTTP/1.1 405 Method Not Allowed");
+            closesocket(clientSock);
+            return;
+        }
+        std::string sfs = ToLowerAscii(hdrs["sec-fetch-site"]);
+        if (!sfs.empty() && sfs != "same-origin" && sfs != "none") {
+            SendHttpResponse(clientSock, "application/json",
+                "{\"success\":false,\"error\":\"Çapraz site (cross-site) API isteği engellendi.\"}",
+                "HTTP/1.1 403 Forbidden");
+            closesocket(clientSock);
+            return;
+        }
+        std::string origin = ToLowerAscii(hdrs["origin"]);
+        if (!origin.empty() &&
+            origin != ("http://127.0.0.1:" + pStr) &&
+            origin != ("http://localhost:" + pStr)) {
+            SendHttpResponse(clientSock, "application/json",
+                "{\"success\":false,\"error\":\"Geçersiz Origin başlığı.\"}",
+                "HTTP/1.1 403 Forbidden");
+            closesocket(clientSock);
+            return;
+        }
+        std::string ct = ToLowerAscii(hdrs["content-type"]);
+        if (ct.find("application/json") == std::string::npos) {
+            SendHttpResponse(clientSock, "application/json",
+                "{\"success\":false,\"error\":\"Content-Type: application/json gereklidir.\"}",
+                "HTTP/1.1 415 Unsupported Media Type");
+            closesocket(clientSock);
+            return;
+        }
+        std::string reqTok = hdrs["x-volvo-token"];
+        if (g_httpCsrfToken.empty() || !ConstantTimeEquals(reqTok, g_httpCsrfToken)) {
+            SendHttpResponse(clientSock, "application/json",
+                "{\"success\":false,\"error\":\"Geçersiz veya eksik oturum güvenlik anahtarı (X-Volvo-Token).\"}",
+                "HTTP/1.1 403 Forbidden");
+            closesocket(clientSock);
+            return;
+        }
         HandleApiRequest(clientSock, path, reqBody);
-    } else {
+    } else if (method == "GET" && (path == "/" || path == "/index.html")) {
         std::string html = LoadHtmlFile();
         SendHttpResponse(clientSock, "text/html", html);
+    } else {
+        SendHttpResponse(clientSock, "text/plain", "Not Found", "HTTP/1.1 404 Not Found");
     }
 
     closesocket(clientSock);
@@ -11138,6 +13440,12 @@ void ProcessClient(SOCKET clientSock) {
 
 static BOOL WINAPI ConsoleExitHandler(DWORD ctrlType) {
     if (ctrlType == CTRL_C_EVENT || ctrlType == CTRL_BREAK_EVENT || ctrlType == CTRL_CLOSE_EVENT || ctrlType == CTRL_SHUTDOWN_EVENT) {
+        // Gracefully wait for any active SBL worker thread (up to 4500 ms) before closing VCI
+        auto waitEnd = std::chrono::steady_clock::now() + std::chrono::milliseconds(4500);
+        while (g_sblBusy.load() && std::chrono::steady_clock::now() < waitEnd) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+        StopCemCrackerOnShutdown();
         DisconnectVci();
     }
     return FALSE;
@@ -11164,9 +13472,15 @@ int main(int argc, char* argv[]) {
             port = requested;
         }
     }
+    g_listenPort = port;
+    g_httpCsrfToken = GenerateCsrfTokenHex();
+    if (g_httpCsrfToken.empty()) {
+        std::cerr << "[-] Failed to generate CSPRNG session token.\n";
+        return 1;
+    }
     SetConsoleCtrlHandler(ConsoleExitHandler, TRUE);
     std::cout << "=================================================================\n";
-    std::cout << "  Volvo PassThru CEM v2.30.02 · Full 6-Tab Open Source (GPL-3.0) \n";
+    std::cout << "  Volvo PassThru CEM v2.30.03 · Full 6-Tab Open Source (GPL-3.0) \n";
     std::cout << "  by Kaan Yıldırım · https://kaanyildirim.com/\n";
     std::cout << "  GitHub: https://github.com/AyemKaan/volvo-passthru-cem\n";
     std::cout << "  Dual-Bus HS/MS-CAN (Pin 3/11) + K-Line + D2-on-CAN + RAM-SBL   \n";
@@ -11187,7 +13501,7 @@ int main(int argc, char* argv[]) {
     }
 
     int opt = 1;
-    setsockopt(listenSock, SOL_SOCKET, SO_REUSEADDR, (const char*)&opt, sizeof(opt));
+    setsockopt(listenSock, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char*)&opt, sizeof(opt));
 
     const int PORT = port;
     sockaddr_in srvAddr;

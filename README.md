@@ -1,4 +1,4 @@
-# Volvo PassThru CEM (`v2.30.02`)
+# Volvo PassThru CEM (`v2.30.03`)
 
 <div align="center">
 
@@ -8,7 +8,7 @@
 **Lead Systems Engineer:** [Ayem Kaan Yildirim — Automotive Systems & Energy Storage Engineer](https://kaanyildirim.com/)  
 **Zero Enterprise Runtime Overhead (`127.0.0.1:8090`) · Dual-Bus HS-CAN + MS-CAN · Volvo D2-on-CAN, ISO-TP & RAM-SBL (`CEM` / `CEML` / `DIM` / `ECM`)**
 
-[![Release](https://img.shields.io/badge/Release-v2.30.02-blue.svg)](#-quick-start)
+[![Release](https://img.shields.io/badge/Release-v2.30.03-blue.svg)](#-quick-start)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011%20(32%2F64--bit)-lightgrey.svg)](#-platform--hardware-compatibility-matrix)
 [![Recommended VCI](https://img.shields.io/badge/Recommended%20VCI-Teensy%204.0%20Dual--CAN%20J2534-0284c7.svg)](https://github.com/AyemKaan/teensy4-dual-can-j2534)
 [![Live Verified](https://img.shields.io/badge/Live%20Verified-2010%20Volvo%20V50%201.6D%20(P1)-10b981.svg)](#-3-subsystem-architecture--how-it-works)
@@ -35,7 +35,8 @@ flowchart LR
 ```
 
 ### Core Architectural Design Principles
-- **Strict Loopback Binding & Deterministic State:** The HTTP server binds exclusively to `INADDR_LOOPBACK` (`127.0.0.1:8090`), never exposes network services externally, and **fails closed** on hardware errors—negative ECU responses (`NRC`) or bus timeouts are surfaced directly rather than falling back to simulated responses.
+- **Strict Loopback Binding & Security Hardening (`v2.30.03`):** The HTTP server binds exclusively to `INADDR_LOOPBACK` (`127.0.0.1:8090`) with `SO_EXCLUSIVEADDRUSE`, enforces per-launch CSPRNG `X-Volvo-Token` CSRF protection, strict `Host`/`Origin`/`Sec-Fetch-Site`/`Content-Type`/`POST` checks, lexer-aware JSON parsing, canonical backup/DLL path guards, and **fails closed** on hardware errors—negative ECU responses (`NRC`) or bus timeouts are surfaced directly rather than falling back to simulated responses.
+- **Anti-Brick & Read-Only Safety Interlocks (`v2.30.03`):** Mutating commands enforce live vehicle-state verification (`RPM == 0`, `Speed == 0`), hardware battery voltage gating (`>= 12.2V` pre-check and `>= 11.8V` pre-erase), `SblHwProfile.allowWrite` gating (`000031327215`, `MC9S12XDT384`, and wildcard `ecm_hs` locked read-only), `EDC16C34` unverified zone locks, `CROSS_HW_PBL_MISMATCH` and `HCS12` reset vector guards, `2×` repeatable Sector-0 reads, `FlushFileBuffers`-verified backups, and strict `READ_ONLY_SESSION_LOCK` transport allowlisting.
 - **Zero External Database Runtime:** Factory fault lookup tables (`10,839` DTC groups / `30,236` module-disambiguated variants, `4,147` legacy fallback records, and `80` TR/EN service reference guides across `44` models) are compiled deterministically into the executable at build time, eliminating installation friction and runtime drift.
 - **Multi-Layer Write Safety Interlocks:** Any ECU memory or configuration write flow enforces hardware battery voltage gating (`>= 12.2V` or explicit unmeasured confirmation), live engine-stopped verification (`RPM == 0`), dry-run diff verification, full pre-write snapshot backup, protected bootloader boundary locks, and post-program readback verification.
 
@@ -80,7 +81,8 @@ Volvo P1/P2/P3 vehicles partition vehicle domains across two physically separate
 - **Confirmed Multi-Module DTC Clear (`15/15` Verified Live):** Dispatches clear commands across responding buses and marks individual ECUs as cleared **only** upon receiving positive acknowledgment frames.
 
 ### B. High-Speed Live Sensor Telemetry & CSV Road Logger *(Tab 2)*
-- **Deterministic Polling Loop:** Streams verified ECM OBD-II PIDs (`RPM`, Vehicle Speed, Fuel Rail Pressure, Intake Manifold Absolute Pressure / Turbo Boost, **MAF Air Flow**, **Accelerator Pedal Position (`APP`)**, Engine Coolant Temperature, Intake Air Temperature, Ambient Air Temperature, ECU Voltage, Calculated Engine Load, and Throttle Position) with direct engineering-unit scaling, OBD mode caching, and **Fast Tuning Log** mode for high-rate CSV logging.
+- **Multi-Protocol Discovery (`OBD-II` + `EDC16 UDS 0x22` + `Volvo D2 0xA6`):** Runs one-time OBD Mode `01` PID bitmask discovery (`0x00 / 0x20 / 0x40`) across 4 CAN addressing modes (`0x18DA10F1`, `0x18DB33F1`, `0x7E0`, `0x7DF`), then fills missing P1 diesel parameters via Bosch `EDC16C34` UDS `0x22` (`0x0010`, `0x1172`, `0x1442`, `0x0939`) and Volvo D2 `0xA6` on `ECM 0x11` (`0x002D`..`0x00F3`, with `!readOnlySession`-guarded `0xD8` retry).
+- **23 Active Metrics & 25-Slot `Fast Tuning` Scheduler (`~50 ms`):** Streams `RPM`, Vehicle Speed, Fuel Rail Pressure, **MAP Actual**, **Target Boost (`0x007E`)**, **Relative Boost**, **Barometric Pressure**, **MAF (`g/s` & `mg/str`)**, **Accelerator Pedal Position (`APP`)**, Engine Coolant Temp, Intake Air Temp, **Ambient Air Temp**, **Diesel Fuel Temp (`0x0064`/`0x0062`)**, **EGR Command (`%`)**, **DPF Soot (`0x003F`)**, **DPF Diff Pressure (`0x00AE`)**, **DPF Inlet Temp (`0x00A7`)**, Engine Load, Throttle Position, ECU Voltage, and **Calculated Manual Gear (`1–5 / R / N`)** — polling core channels every cycle while time-slicing thermal/DPF/voltage slots and exporting clean `.csv` logs.
 - **Zero Synthetic Interpolation:** Extended catalog DIDs not verified on the connected hardware return `null` (`--`) instead of fabricated estimates. Timestamped session snapshots export cleanly to `.csv`.
 
 ### C. Service Documentation Browser vs Executable Routines *(Tab 3)*
@@ -95,6 +97,7 @@ Focuses strictly on **factory Volvo vehicle configuration (`CarConfig`)**—enab
   - Automatically computes and validates the configuration checksum (`Byte 1` additive checksum) on every load and preview.
   - Protects **15 critical powertrain/chassis hardware bytes** (car type, doors, gearbox, tyre circumference, brake spec, cluster calibration, LHD/RHD, fuel type, engine code, RF frequency, power management, tank volume, EPS type, DPF/ADM) behind an explicit **Critical HW Lock** to prevent accidental cluster mismatch warnings.
 - **Full Open-Source P1 Sector-0 Writer & Dry-Run Guard:** Computes exact byte diffs, verifies `VehicleInfo`/padding isolation, saves a mandatory pre-erase snapshot of Sector 0 (`0x03C000..0x03C3FF`), unlocks `CEM 0x50` via PIN-authenticated RAM-SBL, programs Sector 0 with full readback verification (P3 `0x2E F1 A0` writes remain halted safely because P3 byte offsets are unverified).
+- **Optional Teensy 4.x `CEM PIN Recovery (VC1)` Serial Bridge:** Hosts a separate `GPL-3.0` host-controlled serial bridge (`/api/cem_cracker_ports`, `/api/cem_cracker_start`, `/api/cem_cracker_status`, `/api/cem_cracker_stop`) paired with [`tools/cem_pin_cracker/`](tools/cem_pin_cracker/README.md) (`COM1..COM256`, `115200 8N1`). Only `@VC1_VERIFIED` 6-byte BCD PINs populate UI fields and completion requires `@VC1_EXITED` confirmation *(hardware PIN recovery itself is untested in this environment)*.
 
 ### E. RAM-Resident Secondary Bootloader (`SBL`) & Guarded ECU Backup / Diff Engine *(Tab 6)*
 Safely reading and verifying internal Flash/EEPROM memory on Volvo P1 modules requires uploading a verified RAM-resident Secondary Bootloader (`SBL`) into microcontroller SRAM without disturbing existing vehicle identity:
@@ -154,7 +157,7 @@ flowchart TD
 
 ## 5. User Interface Walkthrough (`6` Tabs · `1920×1080`)
 
-*All captures below show the English **6-tab** desktop UI (`v2.30.02`) populated with simulated `2010 Volvo V50 1.6D` (`P1`) dual-bus telemetry, DTC scan, `CarConfig`, and `RAM-SBL` data over `Teensy 4.0 Dual-CAN J2534` (synthetic sample VIN; zero personal backups or PINs).*
+*All captures below show the English **6-tab** desktop UI (`v2.30.03`) populated with simulated `2010 Volvo V50 1.6D` (`P1`) dual-bus telemetry, DTC scan, `CarConfig`, and `RAM-SBL` data over `Teensy 4.0 Dual-CAN J2534` (synthetic sample VIN; zero personal backups or PINs).*
 
 <div align="center">
 
@@ -165,7 +168,7 @@ flowchart TD
 ---
 
 ### Tab 2: Live Sensor Telemetry & Road-Test CSV Logger
-*Real-time monitoring of 10 ECM engine parameters with timestamped `.csv` logging.*
+*Real-time multi-protocol monitoring (`OBD-II` + `EDC16 UDS 0x22` + `Volvo D2 0xA6`) covering 23 active diesel/DPF/chassis parameters with a 25-slot `~50 ms` Fast Tuning scheduler and timestamped `.csv` logging.*
 ![Tab 2: Live Data Telemetry](docs/screenshots/02_live_telemetry.png)
 
 ---
@@ -200,12 +203,13 @@ flowchart TD
 
 Starting with **`v2.30.00`**, this repository is licensed under **GNU GPL v3.0** ([LICENSE](LICENSE)) and publishes the **complete, unencrypted source code for all 6 tabs**—including the live P1 `CarConfig` Sector-0 writer and the full multi-ECU `RAM-SBL` read/differential-write C++ engine with all 4 embedded SBL payloads:
 
-| Component | Included in Git Source | Included in [GitHub Release ZIP](https://github.com/AyemKaan/volvo-passthru-cem/releases/tag/v2.30.02) |
+| Component | Included in Git Source | Included in [GitHub Release ZIP](https://github.com/AyemKaan/volvo-passthru-cem/releases/tag/v2.30.03) |
 | :--- | :---: | :---: |
 | **Tabs 1–5 C++ Engine** (`volvo_diag_server.cpp`: J2534 Dual-Bus, D2/ISO-TP/UDS, DTC lookup, Live Telemetry & CSV, Service Reference, ECU ID/Terminal, Factory CEM `CarConfig` read, 6-mode `JC`, dry-run & live Sector-0 writer) | ✅ Open Source (GPL-3.0) | ✅ |
 | **Unencrypted 6-Tab Web UI** (`index.html`, no obfuscation) | ✅ Open Source (GPL-3.0) | ✅ |
 | **Tab 6 Offline Image Workbench** (Hex/ASCII viewer, backup diff, image import, P1/EDC16 checksum validator) | ✅ Open Source (GPL-3.0) | ✅ |
 | **Tab 6 Live RAM-SBL ECU Read/Write Engine & 4 Embedded SBL Payloads** (`volvo_sbl_embedded.generated.h`: `CEM 0x50`, `CEML 0x40`, `DIM 0x51`, `ECM 0x11` `EDC16C34`) | ✅ Open Source (GPL-3.0) | ✅ |
+| **Tab 5 Optional Teensy 4.x `CEM PIN Recovery (VC1)` Serial Bridge & Firmware Generator** ([`tools/cem_pin_cracker/`](tools/cem_pin_cracker/README.md)) | ✅ Open Source (GPL-3.0) | Source repo only |
 | **Tab 7 Universal P1 Dynamic Feature Patcher** (Individual & modular permanent mods for `CEM` / `CEML` / `DIM` / `ECM`) | 🚧 Coming Soon | 🚧 Coming Soon |
 | **Personal Vehicle Backups, Firmware Dumps, VINs & PINs** | ❌ Never included | ❌ Never included |
 
@@ -221,7 +225,7 @@ Run `volvo_diag_server.exe` with `index.html` in the same folder.
 
 ## 7. Quick Start
 
-1. Download **`Volvo_PassThru_CEM_v2.30.02.zip`** from **[Releases](https://github.com/AyemKaan/volvo-passthru-cem/releases)** or build directly from source using `build_server.bat`.
+1. Download **`Volvo_PassThru_CEM_v2.30.03.zip`** from **[Releases](https://github.com/AyemKaan/volvo-passthru-cem/releases)** or build directly from source using `build_server.bat`.
 2. Install your Windows **32-bit SAE J2534 PassThru** driver—for **100% guaranteed HS-CAN + MS-CAN compatibility**, use **[Teensy 4.0 Dual-CAN J2534](https://github.com/AyemKaan/teensy4-dual-can-j2534)**—and connect the adapter between PC USB and the vehicle OBD-II port.
 3. Switch ignition to **Position II** (engine OFF; maintain steady battery voltage `>= 12.2V` when performing ECU operations).
 4. Launch **`volvo_diag_server.exe`** and open **`http://127.0.0.1:8090`** in any modern browser.
@@ -243,6 +247,12 @@ Run `volvo_diag_server.exe` with `index.html` in the same folder.
 
 ---
 
+### `v2.30.03` End-to-End Security & Anti-Brick Hardening
+- **Loopback HTTP & CSRF Protection:** Per-launch CSPRNG `X-Volvo-Token` validation (constant-time comparison), `SO_EXCLUSIVEADDRUSE`, strict `Host` (`127.0.0.1` / `localhost`), `Origin`, `Sec-Fetch-Site`, `POST`-only `/api/*`, `Content-Type: application/json`, 16-client cap, 16 KB header cap, 20 s deadline, and `X-Content-Type-Options` / `X-Frame-Options` / `Cache-Control` response headers.
+- **Input, Parser & Path Hardening:** Lexer-aware top-level JSON scanner (ignores string contents & nested keys), single-pass JSON escape decoder, bounds-checked BCD/VIN decoding, Registry `HKLM`-only J2534 discovery with strict local `DRIVE_FIXED` `.dll` validation (`LOAD_WITH_ALTERED_SEARCH_PATH`, blocking UNC/`..`/`backups/`/reparse points), and canonical `backups/` path checks blocking reserved DOS device names (`CON`/`COM1`/`NUL`) and symlinks.
+- **ECU Anti-Brick Interlocks & Disk Integrity:** Win32 `CreateFileA` + `WriteFile` + `FlushFileBuffers` size-verified backups, live vehicle-state checks (`RPM == 0`, `Speed == 0`) on mutating endpoints and ProgMode entry, pre-erase `READ_VBATT` re-checks (`>= 11.8V`), `SblHwProfile.allowWrite` gating (`000031327215`, `MC9S12XDT384`, and wildcard `ecm_hs` locked read-only), `EDC16C34` unverified zone locks (`0x100000..0x1BFFFF`, `0x1FE000..0x1FFFFF`) plus directly flashable `CAL256K` pre-backups, `HCS12` reset-vector & `CROSS_HW_PBL_MISMATCH` guards, `2×` repeatable Sector-0 read verification, joinable SBL worker shutdown, and hardened UI XSS/CSV/external-file write locks.
+- **Expanded Telemetry, Teensy `VC1` PIN Recovery & CI Self-Test Gate:** Added Tab 2 multi-protocol `OBD-II` bitmask + `EDC16 UDS 0x22` + `Volvo D2 0xA6` diesel/DPF telemetry (`23` active metrics & derived readouts, 25-slot `~50 ms` Fast Tuning scheduler), Tab 5 optional Teensy 4.x `CEM PIN Recovery (VC1)` serial bridge (`tools/cem_pin_cracker/`), and automated `--selftest` execution in `.github/workflows/build.yml`.
+
 ### `v2.30.02` Read-Only Safety Hardening (Thanks to `Geci79` / VCC Static Review)
 - **VIN Probe Hygiene:** Removed service `0xB8` (*Write Data Block By Offset* in VIDA 3420) from the `PJB 0x4F` MS-CAN VIN probe and disabled `0xB8` across the entire session in Read-Only mode. Only read-only `0xB9 0xFB` / `0xB9 0xF0` are used on `PJB 0x4F`.
 - **Transport-Layer `READ_ONLY_SESSION_LOCK`:** Once `Read-Only` is checked in the top bar (or `PJB 0x4F` responds on MS-CAN), a deny-by-default allowlist is enforced directly inside `SendReceiveD2_Locked` and `SendReceiveIsoTpOnBus_Locked` (`0xB9`, `0xAE`, `0xA6`, `0xA7`, OBD `01–0A`, UDS `19/22/3E` only) — blocking all writes, clears, actuations, raw terminal frames, security access, and SBL ops before anything reaches the J2534 adapter.
@@ -254,7 +264,7 @@ Run `volvo_diag_server.exe` with `index.html` in the same folder.
 ## 9. 🚧 Coming Soon — Tab 7: Universal Volvo P1 Dynamic Permanent Feature Patcher (`21` Modular Features)
 
 > [!NOTE]
-> **Coming Soon (Preview Only — Software Not Yet Published in `v2.30.02`):**
+> **Coming Soon (Preview Only — Software Not Yet Published in `v2.30.03`):**
 > **Tab 7** introduces a signature-verified, algorithmic dynamic patcher for Volvo P1 (`C30 / S40 / V50 / C70`) controllers (`CEM 0x50`, `CEML 0x40`, `DIM 0x51`, and `ECM 0x11 EDC16C34`). Every permanent feature can be applied **individually (`Only This`) in separate uploads or combined freely** on top of each vehicle's own read backup—with **zero bundled dumps** and full protection for `VIN`, Immobilizer, `CarConfig`, `2 KB PBL`, `$73FE` `SCL` zones, and `BOOT+CBOOT`.
 
 ### Planned Feature Catalog (`21` Individual & Combinable Mods)

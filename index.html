@@ -1,7 +1,7 @@
 <!doctype html>
 <!--
   ============================================================================
-  Volvo PassThru CEM v2.30.02 · J2534 Diagnostic Suite (GPL-3.0 Open Source)
+  Volvo PassThru CEM v2.30.03 · J2534 Diagnostic Suite (GPL-3.0 Open Source)
   Author  : Kaan Yıldırım (Ayem Kaan Yildirim)
   Website : https://kaanyildirim.com/
   GitHub  : https://github.com/AyemKaan
@@ -16,6 +16,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="volvo-csrf-token" content="__VOLVO_CSRF_TOKEN__">
 <meta name="author" content="Kaan Yıldırım — https://kaanyildirim.com/ — https://github.com/AyemKaan/volvo-passthru-cem">
 <meta name="copyright" content="Copyright (C) 2026 Kaan Yıldırım — GNU GPL-3.0">
 <link rel="author" href="https://kaanyildirim.com/">
@@ -133,6 +134,7 @@ tr:hover td{background:#e0f2fe}
       <label for="deviceSelect" data-i="vciLabel">J2534 Interface:</label>
       <select id="deviceSelect"></select>
       <button id="connect" class="primary" data-i="connect">Connect</button>
+      <button id="disconnectBtn" title="Disconnect VCI and clear session lock" style="display:none">Disconnect</button>
       <label id="strictReadOnlyLabel" style="display:flex;align-items:center;gap:3px;font-size:10.5px;font-weight:700;color:#fde68a;cursor:pointer;padding:0 4px" title="Latch transport-layer read-only allowlist for the entire session (blocks writes, clears, actuations, raw terminal and SBL)">
         <input id="strictReadOnlyChk" type="checkbox" style="width:auto;height:auto;margin:0">
         <span>Read-Only</span>
@@ -714,7 +716,7 @@ tr:hover td{background:#e0f2fe}
             </div>
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:11px">
               <label style="display:flex;align-items:center;gap:4px;cursor:pointer;color:#0f172a;font-weight:600" title="Aktifken P1 CEM HS Flash yazmadan önce alınan *_BEFORE.bin yedeğiyle doğrulayıp $C101/$F7FE checksumları otomatik günceller">
-                <input id="sblAutoFixCksCheck" type="checkbox" checked style="height:auto;width:auto">
+                <input id="sblAutoFixCksCheck" type="checkbox" style="height:auto;width:auto">
                 <span data-i="sblAutoFixCksLabel">Auto-Fix $C101/$F7FE Checksums on Write (*_BEFORE verified)</span>
               </label>
             </div>
@@ -775,14 +777,14 @@ tr:hover td{background:#e0f2fe}
 
   <footer class="statusbar">
     <div id="activity">Ready</div>
-    <div style="font-size:11px;color:#94a3b8">Volvo PassThru CEM v2.30.02 · Native C++ J2534 Engine · <a href="https://github.com/AyemKaan/volvo-passthru-cem/blob/main/LICENSE" target="_blank" rel="noopener" style="color:#4ade80;text-decoration:none">GPL-3.0 License</a> · by <a href="https://kaanyildirim.com/" target="_blank" rel="noopener" style="color:#38bdf8;text-decoration:none">Kaan Yıldırım</a> · <a href="https://kaanyildirim.com/" target="_blank" rel="noopener" style="color:#cbd5e1;text-decoration:none">kaanyildirim.com</a> · <a href="https://github.com/AyemKaan/volvo-passthru-cem" target="_blank" rel="noopener" style="color:#cbd5e1;text-decoration:none">GitHub</a></div>
+    <div style="font-size:11px;color:#94a3b8">Volvo PassThru CEM v2.30.03 · Native C++ J2534 Engine · <a href="https://github.com/AyemKaan/volvo-passthru-cem/blob/main/LICENSE" target="_blank" rel="noopener" style="color:#4ade80;text-decoration:none">GPL-3.0 License</a> · by <a href="https://kaanyildirim.com/" target="_blank" rel="noopener" style="color:#38bdf8;text-decoration:none">Kaan Yıldırım</a> · <a href="https://kaanyildirim.com/" target="_blank" rel="noopener" style="color:#cbd5e1;text-decoration:none">kaanyildirim.com</a> · <a href="https://github.com/AyemKaan/volvo-passthru-cem" target="_blank" rel="noopener" style="color:#cbd5e1;text-decoration:none">GitHub</a></div>
     <div id="firmware" class="mono">--</div>
   </footer>
 </div>
 
 <script>
 // ============================================================================
-// Volvo PassThru CEM v2.30.02 · Full 6-Tab Open Source Frontend (GPL-3.0)
+// Volvo PassThru CEM v2.30.03 · Full 6-Tab Open Source Frontend (GPL-3.0)
 // Author  : Kaan Yıldırım (Ayem Kaan Yildirim)
 // Website : https://kaanyildirim.com/
 // GitHub  : https://github.com/AyemKaan
@@ -1288,6 +1290,8 @@ function updateLanguage(newLang) {
 // Global Application State
 const state = {
   connected: false,
+  readOnlySession: false,
+  liveCodingReadVerified: false,
   scanning: false,
   liveOn: false,
   csvRecording: false,
@@ -2926,14 +2930,20 @@ const liveMetricsDefs = [
   { id: 'battery_voltage', name: 'ECU Supply Battery Voltage', unit: 'V', source: 'ECM' },
   { id: 'rail_pressure', name: 'Common Rail Fuel Pressure', unit: 'bar', source: 'ECM' },
   { id: 'boost_actual', name: 'Turbo / MAP Pressure (Actual)', unit: 'hPa', source: 'ECM' },
+  { id: 'boost_target', name: 'Turbo / MAP Pressure (Target)', unit: 'hPa', source: 'ECM' },
+  { id: 'boost_rel_bar', name: 'Turbo Boost Pressure (Relative)', unit: 'bar', source: 'ECM' },
+  { id: 'baro_mbar', name: 'Barometric Pressure', unit: 'hPa', source: 'ECM' },
   { id: 'maf_gps', name: 'Mass Air Flow (MAF)', unit: 'g/s', source: 'ECM' },
+  { id: 'maf_mg_str', name: 'Air Mass per Stroke (MAF)', unit: 'mg/str', source: 'ECM' },
   { id: 'pedal_pos', name: 'Accelerator Pedal Position (APP)', unit: '%', source: 'ECM' },
   { id: 'engine_load', name: 'Calculated Engine Load', unit: '%', source: 'ECM' },
   { id: 'throttle_pos', name: 'Throttle / Pedal Position', unit: '%', source: 'ECM' },
+  { id: 'egr_pct', name: 'EGR Valve Command', unit: '%', source: 'ECM' },
   { id: 'fuel_temp', name: 'Diesel Fuel Temperature', unit: '°C', source: 'ECM' },
   { id: 'dpf_soot', name: 'DPF Soot Mass Load', unit: 'g', source: 'ECM (DPF)' },
   { id: 'dpf_diff_press', name: 'DPF Differential Pressure', unit: 'hPa', source: 'ECM (DPF)' },
   { id: 'dpf_temp', name: 'DPF Inlet Temperature', unit: '°C', source: 'ECM (DPF)' },
+  { id: 'gear_engaged', name: 'Calculated Gear Position', unit: 'Gear', source: 'ECM' },
   { id: 'trans_temp', name: 'Aisin Transmission Fluid Temp', unit: '°C', source: 'TCM' }
 ];
 
@@ -2983,8 +2993,10 @@ document.querySelectorAll('.tabs button').forEach(btn => {
 
 if (window.location.hash) {
   const hashTab = window.location.hash.replace('#', '');
-  const btn = document.querySelector(`.tabs button[data-tab="${hashTab}"]`);
-  if (btn) btn.click();
+  if (/^[a-z]+$/.test(hashTab)) {
+    const btn = document.querySelector(`.tabs button[data-tab="${hashTab}"]`);
+    if (btn) btn.click();
+  }
 }
 
 // Render Modules Table (Model & Platform Filtered)
@@ -3377,7 +3389,7 @@ window.renderP1RawTable = function() {
       ? ` <span style="background:#dbeafe;color:#1e40af;padding:0 4px;border-radius:2px;font-size:10px">CEM:${row.cemRefs}x</span>`
       : '';
     const linkBadge = row.linkedFeature
-      ? ` <span style="background:#dcfce7;color:#166534;padding:0 4px;border-radius:2px;font-size:10px">${row.linkedFeature}</span>`
+      ? ` <span style="background:#dcfce7;color:#166534;padding:0 4px;border-radius:2px;font-size:10px">${escapeHtml(row.linkedFeature)}</span>`
       : '';
     const critBadge = row.critical
       ? ` <span title="${(lang === 'tr') ? 'Kritik donanım/kimlik baytı' : 'Critical hardware/identity byte'}">${locked ? '🔒' : '🔓'}</span>`
@@ -3386,15 +3398,15 @@ window.renderP1RawTable = function() {
     const tr = document.createElement('tr');
     if (changed) tr.style.background = '#fef3c7';
     tr.innerHTML = `
-      <td class="mono" style="background:${changed ? '#fef3c7' : ''}"><strong>[${String(row.byte).padStart(2,'0')}]</strong> ${row.cpuAddr}${critBadge}</td>
-      <td style="background:${changed ? '#fef3c7' : ''}"><strong>${(lang === 'tr') ? (row.nameTr || row.name) : (row.name || row.nameTr)}</strong>${refsBadge}${linkBadge}</td>
-      <td style="background:${changed ? '#fef3c7' : ''}"><span class="mono">${origHex} (${origVal})</span> · <span style="color:#475569">${(lang === 'tr') ? (row.descTr || row.desc || '') : (row.desc || row.descTr || '')}</span></td>
+      <td class="mono" style="background:${changed ? '#fef3c7' : ''}"><strong>[${String(row.byte).padStart(2,'0')}]</strong> ${escapeHtml(row.cpuAddr)}${critBadge}</td>
+      <td style="background:${changed ? '#fef3c7' : ''}"><strong>${escapeHtml((lang === 'tr') ? (row.nameTr || row.name) : (row.name || row.nameTr))}</strong>${refsBadge}${linkBadge}</td>
+      <td style="background:${changed ? '#fef3c7' : ''}"><span class="mono">${escapeHtml(origHex)} (${Number(origVal)})</span> · <span style="color:#475569">${escapeHtml((lang === 'tr') ? (row.descTr || row.desc || '') : (row.desc || row.descTr || ''))}</span></td>
       <td style="background:${changed ? '#fef3c7' : ''}">
         <div style="display:flex;align-items:center;gap:4px">
-          <input type="number" min="0" max="255" value="${draftVal}" ${locked ? `disabled title="${(lang === 'tr') ? 'Kritik Donanım Kilidi açık değil' : 'Critical HW Lock is enabled'}"` : ''}
+          <input type="number" min="0" max="255" value="${Number(draftVal)}" ${locked ? `disabled title="${(lang === 'tr') ? 'Kritik Donanım Kilidi açık değil' : 'Critical HW Lock is enabled'}"` : ''}
                  class="mono" style="width:62px;height:22px;padding:1px 4px;font-weight:700"
-                 onchange="onP1ByteInputChange(${row.byte}, this.value)">
-          <span class="mono" style="font-size:10.5px;color:${changed ? '#b45309' : '#64748b'};font-weight:700">${draftHex}</span>
+                 onchange="onP1ByteInputChange(${Number(row.byte)}, this.value)">
+          <span class="mono" style="font-size:10.5px;color:${changed ? '#b45309' : '#64748b'};font-weight:700">${escapeHtml(draftHex)}</span>
         </div>
       </td>
     `;
@@ -3585,15 +3597,64 @@ function logTo(boxId, msg) {
   box.textContent = `[${time}] ${msg}\n` + box.textContent;
 }
 
+function escapeHtml(s) {
+  return String(s === undefined || s === null ? '' : s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function getCsrfToken() {
+  const m = document.querySelector('meta[name="volvo-csrf-token"]');
+  const v = m ? (m.getAttribute('content') || '') : '';
+  return (v && v !== '__VOLVO_CSRF_TOKEN__') ? v : '';
+}
+
+function isReadOnlyActive() {
+  return !!(state.readOnlySession || p1LiveReadOnly || ($('strictReadOnlyChk') && $('strictReadOnlyChk').checked));
+}
+
+function syncReadOnlyUi(readOnly, hwLatched = false) {
+  state.readOnlySession = !!readOnly;
+  const chk = $('strictReadOnlyChk');
+  if (chk) {
+    chk.checked = !!readOnly;
+    chk.disabled = !!hwLatched;
+  }
+  if ($('connection') && state.connected) {
+    $('connection').textContent = readOnly ? 'CONNECTED (READ-ONLY)' : 'CONNECTED';
+  }
+  if ($('disconnectBtn')) {
+    $('disconnectBtn').style.display = state.connected ? 'inline-block' : 'none';
+  }
+  const writeIds = ['quickClear', 'imaWriteBtn', 'vinWriteBtn', 'writeCodingBtn', 'writeP1SectorBtn', 'sblWriteBtn', 'terminalSendBtn', 'cemCrackerStart'];
+  writeIds.forEach(id => {
+    const el = $(id);
+    if (el && readOnly) el.disabled = true;
+  });
+  document.querySelectorAll('[data-service]').forEach(el => {
+    if (readOnly) el.disabled = true;
+  });
+}
+
 // Hardware & API Communications
 async function apiCall(endpoint, data = {}) {
   try {
+    const headers = { 'Content-Type': 'application/json' };
+    const tok = getCsrfToken();
+    if (tok) headers['X-Volvo-Token'] = tok;
     const res = await fetch(`/api/${endpoint}`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify(data)
     });
-    return await res.json();
+    const json = await res.json();
+    if (json && (json.readOnlySession === true || json.errorCode === 'READ_ONLY_SESSION_LOCK' || json.errorCode === 'READ_ONLY_VARIANT_LOCK')) {
+      syncReadOnlyUi(true, !!(json.hardwareReadOnlyLatched || json.readOnlyReason === 'PJB_0x4F_MS_CAN' || state.hardwareReadOnlyLatched));
+    }
+    return json;
   } catch (err) {
     return { success: false, error: 'Connection to volvo_diag_server.exe failed.' };
   }
@@ -3885,7 +3946,7 @@ if ($('customConnect')) $('customConnect').addEventListener('click', async () =>
   const res = await apiCall('connect', { device: dll, profile: $('profileSelect').value, readOnly: !!($('strictReadOnlyChk') && $('strictReadOnlyChk').checked) });
   if (res && res.success) {
     state.connected = true;
-    $('connection').textContent = 'CONNECTED';
+    syncReadOnlyUi(!!res.readOnlySession, !!res.readOnlySession && res.readOnlyReason === 'PJB_0x4F_MS_CAN');
     $('connLed').classList.add('on');
     $('voltage').textContent = (res.voltage && res.voltage > 0) ? res.voltage.toFixed(1) + ' V' : '-- V';
     $('activity').textContent = `Connected: ${dll}`;
@@ -3894,6 +3955,7 @@ if ($('customConnect')) $('customConnect').addEventListener('click', async () =>
     autoDetectVehicle(false);
   } else {
     state.connected = false;
+    syncReadOnlyUi(false, false);
     $('connection').textContent = 'DISCONNECTED';
     $('connLed').classList.remove('on');
     $('voltage').textContent = '-- V';
@@ -3901,6 +3963,32 @@ if ($('customConnect')) $('customConnect').addEventListener('click', async () =>
     $('activity').textContent = `❌ ${errMsg}`;
     logTo('serviceLog', `❌ DLL HATASI: ${errMsg}`);
     alert(errMsg);
+  }
+});
+
+if ($('disconnectBtn')) $('disconnectBtn').addEventListener('click', async () => {
+  const res = await apiCall('disconnect');
+  state.connected = false;
+  state.liveCodingReadVerified = false;
+  p1LiveReadOnly = false;
+  syncReadOnlyUi(false, false);
+  $('connection').textContent = 'OFFLINE';
+  $('connLed').classList.remove('on');
+  $('voltage').textContent = '-- V';
+  $('activity').textContent = (res && res.message) ? res.message : 'Disconnected.';
+  logTo('serviceLog', 'VCI disconnected and session lock cleared.');
+});
+
+if ($('strictReadOnlyChk')) $('strictReadOnlyChk').addEventListener('change', async e => {
+  if (!state.connected) return;
+  const wantRo = !!e.target.checked;
+  const res = await apiCall('set_readonly', { readOnly: wantRo });
+  if (res && res.success) {
+    syncReadOnlyUi(!!res.readOnlySession, !!res.hardwareReadOnlyLatched);
+    logTo('serviceLog', res.readOnlySession ? 'Read-Only session lock enabled.' : 'Read-Only session lock cleared.');
+  } else {
+    syncReadOnlyUi(true, true);
+    alert((res && res.error) ? res.error : 'Cannot disable hardware read-only lock.');
   }
 });
 
@@ -3913,11 +4001,7 @@ async function ensureConnected() {
   const res = await apiCall('connect', { device, profile: $('profileSelect').value, readOnly: !!($('strictReadOnlyChk') && $('strictReadOnlyChk').checked) });
   if (res && res.success) {
     state.connected = true;
-    $('connection').textContent = res.readOnlySession ? 'CONNECTED (READ-ONLY)' : 'CONNECTED';
-    if (res.readOnlySession && $('strictReadOnlyChk')) {
-      $('strictReadOnlyChk').checked = true;
-      $('strictReadOnlyChk').disabled = true;
-    }
+    syncReadOnlyUi(!!res.readOnlySession, !!res.readOnlySession && res.readOnlyReason === 'PJB_0x4F_MS_CAN');
     $('connLed').classList.add('on');
     $('voltage').textContent = (res.voltage && res.voltage > 0) ? res.voltage.toFixed(1) + ' V' : '-- V';
     $('activity').textContent = `Bağlandı: ${device}`;
@@ -3947,11 +4031,7 @@ $('connect').addEventListener('click', async () => {
   const res = await apiCall('connect', { device, profile: $('profileSelect').value, readOnly: !!($('strictReadOnlyChk') && $('strictReadOnlyChk').checked) });
   if (res && res.success) {
     state.connected = true;
-    $('connection').textContent = res.readOnlySession ? 'CONNECTED (READ-ONLY)' : 'CONNECTED';
-    if (res.readOnlySession && $('strictReadOnlyChk')) {
-      $('strictReadOnlyChk').checked = true;
-      $('strictReadOnlyChk').disabled = true;
-    }
+    syncReadOnlyUi(!!res.readOnlySession, !!res.readOnlySession && res.readOnlyReason === 'PJB_0x4F_MS_CAN');
     $('connLed').classList.add('on');
     $('voltage').textContent = (res.voltage && res.voltage > 0) ? res.voltage.toFixed(1) + ' V' : '-- V';
     $('activity').textContent = res.message || `Connected: ${device} · Ready for diagnosis.`;
@@ -4057,7 +4137,7 @@ $('quickClear').addEventListener('click', async () => {
       }
     });
     renderModulesTable();
-    const listText = clearedSet.size > 0 ? Array.from(clearedSet).join(', ') : 'Ack ECUs';
+    const listText = clearedSet.size > 0 ? Array.from(clearedSet).map(escapeHtml).join(', ') : 'Ack ECUs';
     $('dtcs').innerHTML = `<tr><td colspan="4" style="text-align:center;color:#15803d;padding:12px"><strong>DTC clear confirmed on: ${listText}. Re-scan recommended to verify.</strong></td></tr>`;
     $('dtcCountBadge').textContent = '(Cleared — Re-scan recommended)';
     $('activity').textContent = res.message || `Clear confirmed on: ${listText}`;
@@ -4073,8 +4153,13 @@ $('quickClear').addEventListener('click', async () => {
 // Service Routine Buttons
 document.querySelectorAll('[data-service]').forEach(btn => {
   btn.addEventListener('click', async () => {
-    if (!await ensureConnected()) return;
     const routine = btn.getAttribute('data-service');
+    if (isReadOnlyActive()) {
+      alert('Read-Only session lock is active.');
+      return;
+    }
+    if (!confirm(`Execute service routine [${routine}]?\nEnsure vehicle is stationary on level ground (Engine OFF, Ignition Pos II for adaptations/EPB).`)) return;
+    if (!await ensureConnected()) return;
     logTo('serviceLog', `Starting Service Routine: [${routine}]`);
     $('activity').textContent = `Executing service routine ${routine}...`;
     const res = await apiCall('service_routine', { routine });
@@ -4122,13 +4207,18 @@ $('imaReadBtn').addEventListener('click', async () => {
 
 $('imaWriteBtn').addEventListener('click', async () => {
   const codes = {
-    cyl1: $('imaCyl1').value.trim(),
-    cyl2: $('imaCyl2').value.trim(),
-    cyl3: $('imaCyl3').value.trim(),
-    cyl4: $('imaCyl4').value.trim(),
-    cyl5: $('imaCyl5').value.trim()
+    cyl1: $('imaCyl1').value.trim().toUpperCase(),
+    cyl2: $('imaCyl2').value.trim().toUpperCase(),
+    cyl3: $('imaCyl3').value.trim().toUpperCase(),
+    cyl4: $('imaCyl4').value.trim().toUpperCase(),
+    cyl5: $('imaCyl5').value.trim().toUpperCase()
   };
-  if (!confirm('Write new Injector IMA calibration codes to ECM EEPROM?')) return;
+  const vals = Object.values(codes).filter(Boolean);
+  if (vals.length === 0 || vals.some(v => !/^[A-Z0-9]{6,10}$/.test(v))) {
+    alert('Each entered IMA code must be 6–10 uppercase alphanumeric characters [A-Z0-9].');
+    return;
+  }
+  if (!confirm('Write new Injector IMA calibration codes to ECM EEPROM?\nEngine must be OFF (0 RPM) and Ignition Pos II.')) return;
   if (!await ensureConnected()) return;
   logTo('serviceLog', 'Writing Injector IMA codes to ECM...');
   $('activity').textContent = 'Writing IMA codes to ECM...';
@@ -4177,7 +4267,7 @@ async function autoDetectVehicle(notify = true) {
     const badge = $('detectedHardwareBadge');
     if (badge) {
       badge.style.display = 'inline-block';
-      badge.innerHTML = `🚗 <strong>${res.model} (${res.year})</strong> | ${res.engineType} | EPB: ${res.hasEPB ? '✅ Var' : '❌ Yok'} | DPF: ${res.hasDPF ? '✅ Var' : '❌ Yok'} | AWD: ${res.hasAWD ? '✅ Var' : '❌ FWD'}`;
+      badge.innerHTML = `🚗 <strong>${escapeHtml(res.model)} (${escapeHtml(res.year)})</strong> | ${escapeHtml(res.engineType)} | EPB: ${res.hasEPB ? '✅ Var' : '❌ Yok'} | DPF: ${res.hasDPF ? '✅ Var' : '❌ Yok'} | AWD: ${res.hasAWD ? '✅ Var' : '❌ FWD'}`;
     }
 
     // Update table locks & coding list immediately
@@ -4220,12 +4310,12 @@ $('vinReadBtn').addEventListener('click', async () => {
 });
 
 $('vinWriteBtn').addEventListener('click', async () => {
-  const vin = $('vinInput').value.trim();
-  if (vin.length !== 17) {
-    alert('VIN must be exactly 17 characters!');
+  const vin = $('vinInput').value.trim().toUpperCase();
+  if (!/^[A-HJ-NPR-Z0-9]{17}$/.test(vin)) {
+    alert('VIN must be exactly 17 valid ISO 3779 characters (A-H, J-N, P, R-Z, 0-9).');
     return;
   }
-  if (!confirm(`Write VIN ${vin} to Central Electronic Module (CEM)?`)) return;
+  if (!confirm(`Write VIN ${vin} to Central Electronic Module (CEM)?\nEngine must be OFF (0 RPM) and Ignition Pos II.`)) return;
   if (!await ensureConnected()) return;
   logTo('serviceLog', `Writing VIN [${vin}] to CEM...`);
   $('activity').textContent = 'Writing VIN to CEM...';
@@ -4267,11 +4357,11 @@ $('identBtn').addEventListener('click', async () => {
     const id = res.ident;
     $('identRows').innerHTML = `
       <tr>
-        <td class="mono"><strong>${id.module}</strong></td>
-        <td class="mono">${id.partNumber}</td>
-        <td class="mono">${id.hwVersion}</td>
-        <td class="mono">${id.swVersion}</td>
-        <td class="mono">${id.serial} (${id.date})</td>
+        <td class="mono"><strong>${escapeHtml(id.module)}</strong></td>
+        <td class="mono">${escapeHtml(id.partNumber)}</td>
+        <td class="mono">${escapeHtml(id.hwVersion)}</td>
+        <td class="mono">${escapeHtml(id.swVersion)}</td>
+        <td class="mono">${escapeHtml(id.serial)} (${escapeHtml(id.date)})</td>
       </tr>
     `;
     logTo('rawOutput', `Identity Read OK: Module=${id.module}, Serial=${id.serial}`);
@@ -4294,11 +4384,11 @@ $('readAllIdentBtn').addEventListener('click', async () => {
     res.modules.forEach(m => {
       const tr = document.createElement('tr');
       tr.innerHTML = `
-        <td class="mono"><strong>${m.module}</strong></td>
-        <td class="mono">${m.partNumber}</td>
-        <td class="mono">${m.hw}</td>
-        <td class="mono">${m.sw}</td>
-        <td class="mono">${m.serial}</td>
+        <td class="mono"><strong>${escapeHtml(m.module)}</strong></td>
+        <td class="mono">${escapeHtml(m.partNumber)}</td>
+        <td class="mono">${escapeHtml(m.hw)}</td>
+        <td class="mono">${escapeHtml(m.sw)}</td>
+        <td class="mono">${escapeHtml(m.serial)}</td>
       `;
       $('identRows').appendChild(tr);
     });
@@ -4351,10 +4441,9 @@ function applyP1CodingPayloadToUi(res) {
     p1DraftBytes = p1BaselineBytes.slice();
     p1BaselineChecksumValid = !!res.checksumValid;
     p1LiveReadOnly = !!(res.source === 'cem_ecu' && (res.readOnly || res.readOnlySession));
-    if (res.readOnlySession && $('strictReadOnlyChk')) {
-      $('strictReadOnlyChk').checked = true;
-      $('strictReadOnlyChk').disabled = true;
-      if ($('connection') && state.connected) $('connection').textContent = 'CONNECTED (READ-ONLY)';
+    state.liveCodingReadVerified = (res.source === 'cem_ecu');
+    if (res.readOnlySession) {
+      syncReadOnlyUi(true, res.readOnlyReason === 'PJB_0x4F_MS_CAN');
     }
     if (res.source === 'cem_ecu') p1SourceLabel = p1LiveReadOnly ? 'Canlı PJB 0x4F (MS-CAN · Salt-Okunur)' : 'Canlı CEM 0x50';
     else if (res.source === 'external_file') p1SourceLabel = `Dış Dosya (${res.fileName || res.backupPath || 'CEM'} · ${res.format || ''} ${res.addressing || ''})`;
@@ -4524,7 +4613,13 @@ function syncAllPinInputs(val, sourceId) {
   }
 });
 
-function checkBatteryVoltageWithPrompt() {
+async function checkBatteryVoltageWithPrompt() {
+  if (state.connected) {
+    const vRes = await apiCall('read_voltage');
+    if (vRes && vRes.success && vRes.measured && vRes.voltage > 0 && $('voltage')) {
+      $('voltage').textContent = vRes.voltage.toFixed(1) + ' V';
+    }
+  }
   const voltText = ($('voltage') ? $('voltage').textContent : '').trim();
   const volt = parseFloat(voltText);
   if (!Number.isNaN(volt) && volt > 0) {
@@ -4697,8 +4792,14 @@ async function executeAtomicP1BatchWrite(updates) {
     alert('Değiştirilmiş P1 CarConfig baytı bulunamadı.');
     return;
   }
-  if (p1LiveReadOnly) {
-    const lockMsg = 'READ_ONLY_VARIANT_LOCK: MY2011-2012 PJB 0x4F (MS-CAN) varyantında canlı yazma güvenlik gereği kilitlidir. Yalnızca salt-okunur okuma ve Dry-Run önizleme desteklenir.';
+  if (p1ExternalFile !== null) {
+    const extMsg = 'Dış dosya modu aktifken doğrudan araca yazma engellidir. Önce canlı CEM okuma yapın veya yamalı .bin dosyasını dışa aktarın.';
+    alert(extMsg);
+    logTo('codingLog', `❌ ${extMsg}`);
+    return;
+  }
+  if (isReadOnlyActive()) {
+    const lockMsg = 'READ_ONLY_VARIANT_LOCK / READ_ONLY_SESSION_LOCK: Oturum salt-okunur modda kilitli; canlı yazma engellendi.';
     alert(lockMsg);
     logTo('codingLog', `❌ ${lockMsg}`);
     return;
@@ -4710,8 +4811,9 @@ async function executeAtomicP1BatchWrite(updates) {
     logTo('codingLog', `❌ ${pinErr}`);
     return;
   }
+  if (!confirm('Motor KAPALI (0 RPM), araç SABİT ve Kontak Konum II açık mı?\nP1 CEM Sektör 0 canlı yazma işlemi başlatılacaktır.')) return;
   if (!await ensureConnected()) return;
-  const vCheck = checkBatteryVoltageWithPrompt();
+  const vCheck = await checkBatteryVoltageWithPrompt();
   if (!vCheck.ok) return;
 
   const allowCriticalHw = $('p1AllowCriticalHw') ? $('p1AllowCriticalHw').checked : false;
@@ -4801,12 +4903,16 @@ $('writeCodingBtn').addEventListener('click', async () => {
     logTo('codingLog', `❌ HATA: ${pinErr}`);
     return;
   }
+  if (!state.liveCodingReadVerified) {
+    alert('P2/P3 canlı yazma öncesinde "Mevcut CEM Yapılandırmasını Oku" ile canlı doğrulama yapılmalıdır.');
+    return;
+  }
   if (!await ensureConnected()) return;
-  const vCheck = checkBatteryVoltageWithPrompt();
+  const vCheck = await checkBatteryVoltageWithPrompt();
   if (!vCheck.ok) return;
   const volt = vCheck.volt;
 
-  if (!confirm((lang === 'tr') ? `Tüm seçili CEM ayarları güvenlik korumasıyla yazılsın mı?` : `Apply all selected Car Configuration features to CEM EEPROM?`)) return;
+  if (!confirm((lang === 'tr') ? `Motor KAPALI (0 RPM), araç SABİT ve Kontak Konum II açık mı?\nDeğiştirilmiş CEM ayarları yazılsın mı?` : `Engine OFF (0 RPM), vehicle stationary, Ignition Pos II?\nApply changed Car Configuration features to CEM EEPROM?`)) return;
 
   logTo('codingLog', `=======================================================`);
   logTo('codingLog', `=== STARTING CEM CAR CONFIGURATION BATCH WRITE ===`);
@@ -4838,6 +4944,13 @@ $('writeCodingBtn').addEventListener('click', async () => {
     const sel = $(`opt_${hf.id}`);
     if (sel) {
       const val = parseInt(sel.value, 10);
+      const prevVal = (state.loadedFeatures && state.loadedFeatures[hf.id] !== undefined)
+        ? parseInt(state.loadedFeatures[hf.id], 10)
+        : NaN;
+      if (!Number.isNaN(prevVal) && val === prevVal) {
+        skippedCount++;
+        continue;
+      }
       const res = await apiCall('write_coding', { feature: hf.id, value: val, pin, platform: activePlat, voltage: volt });
       if (res && res.success) {
         writtenCount++;
@@ -4862,6 +4975,14 @@ $('writeCodingBtn').addEventListener('click', async () => {
 });
 
 window.saveFeatureSetting = async function(featureId) {
+  if (p1ExternalFile !== null) {
+    alert('Dış dosya modu aktifken doğrudan araca yazma engellidir. Önce canlı CEM okuma yapın.');
+    return;
+  }
+  if (isReadOnlyActive()) {
+    alert('Oturum salt-okunur modda kilitli; canlı yazma engellendi.');
+    return;
+  }
   const sel = $(`opt_${featureId}`);
   if (!sel) return;
   const val = parseInt(sel.value, 10);
@@ -4874,8 +4995,9 @@ window.saveFeatureSetting = async function(featureId) {
     logTo('codingLog', `❌ HATA: ${pinErr}`);
     return;
   }
+  if (!confirm(`Motor KAPALI (0 RPM), araç SABİT ve Kontak Konum II açık mı?\n[${featureId}] ayarı canlı CEM'e yazılsın mı?`)) return;
   if (!await ensureConnected()) return;
-  const vCheck = checkBatteryVoltageWithPrompt();
+  const vCheck = await checkBatteryVoltageWithPrompt();
   if (!vCheck.ok) return;
 
   const hf = hiddenFeatures.find(f => f.id === featureId);
@@ -4961,11 +5083,17 @@ $('restoreCodingBtn').addEventListener('click', () => {
         try {
           const data = JSON.parse(evt.target.result);
           if (data.features) {
+            let applied = 0;
             for (const [k, v] of Object.entries(data.features)) {
               const sel = $(`opt_${k}`);
-              if (sel) sel.value = v;
+              if (!sel) continue;
+              const numV = parseInt(String(v), 10);
+              if (Number.isNaN(numV)) continue;
+              const strV = String(numV);
+              const hasOpt = Array.from(sel.options).some(opt => opt.value === strV);
+              if (hasOpt) { sel.value = strV; applied++; }
             }
-            logTo('codingLog', `Backup file loaded for VIN: ${data.vin || '--'}. Ready to write.`);
+            logTo('codingLog', `Backup file loaded (${applied} validated option(s)) for VIN: ${data.vin || '--'}. Ready to write.`);
             alert('Backup settings loaded into UI. Click "Apply & Write" to flash to CEM.');
           }
         } catch (err) {
@@ -5058,7 +5186,7 @@ function renderCemCrackerStatus(res) {
   }
   cemCrackerLastStatus = res;
   const running = !!res.running;
-  $('cemCrackerStart').disabled = running || cemCrackerStartBusy || cemCrackerStopBusy;
+  $('cemCrackerStart').disabled = running || cemCrackerStartBusy || cemCrackerStopBusy || isReadOnlyActive();
   $('cemCrackerStop').disabled = !running || !!res.cancelRequested || cemCrackerStopBusy;
   $('cemCrackerPort').disabled = running;
   $('cemCrackerRefresh').disabled = running;
@@ -5121,6 +5249,7 @@ function resetJ2534SessionUi() {
 $('cemCrackerRefresh').addEventListener('click', refreshCemCrackerPorts);
 $('cemCrackerStart').addEventListener('click', async () => {
   if (cemCrackerStartBusy || (cemCrackerLastStatus && cemCrackerLastStatus.running)) return;
+  if (!confirm('Motor KAPALI (0 RPM), araç SABİT ve Kontak Konum II açık mı?\nTeensy VC1 PIN kurtarma oturumu başlatılsın mı?')) return;
   const port = $('cemCrackerPort').value;
   if (!port) { alert(t('cemCrackerSelectPort')); return; }
   if (!$('cemCrackerAck').checked) { alert(t('cemCrackerConfirmRequired')); return; }
@@ -5141,7 +5270,7 @@ $('cemCrackerStart').addEventListener('click', async () => {
   } else {
     const error = (res && res.error) || t('cemCrackerServerError');
     $('cemCrackerStatus').textContent = error;
-    $('cemCrackerStart').disabled = false;
+    $('cemCrackerStart').disabled = isReadOnlyActive();
     alert(error);
   }
   $('activity').textContent = 'VC1 · Teensy CEM PIN Recovery';
@@ -5176,6 +5305,12 @@ async function pollLiveOnce() {
     for (const [key, val] of Object.entries(res.metrics)) {
       const el = $(`val_${key}`);
       if (el) el.textContent = (val !== null && val !== undefined) ? val : '--';
+    }
+    if (res.metrics.battery_voltage !== null && res.metrics.battery_voltage !== undefined && Number(res.metrics.battery_voltage) > 0 && $('voltage')) {
+      $('voltage').textContent = Number(res.metrics.battery_voltage).toFixed(1) + ' V';
+    }
+    if ((res.metrics.trans_temp === null || res.metrics.trans_temp === undefined) && $('val_trans_temp')) {
+      $('val_trans_temp').textContent = (lang === 'tr') ? 'Yok (Manuel)' : 'N/A (Manual)';
     }
     if (state.csvRecording) {
       if (!csvStartMs) csvStartMs = Date.now();
@@ -5240,12 +5375,18 @@ $('csvRecordBtn').addEventListener('click', () => {
 
 $('csvDownloadBtn').addEventListener('click', () => {
   if (state.csvRows.length === 0) return;
+  const csvCell = v => {
+    let s = (v === undefined || v === null) ? '' : String(v);
+    if (/^[=+\-@\t\r]/.test(s) && !/^-?\d+(\.\d+)?$/.test(s)) s = "'" + s;
+    if (/[",\r\n]/.test(s)) return '"' + s.replace(/"/g, '""') + '"';
+    return s;
+  };
   const headers = Object.keys(state.csvRows[0]);
-  let csv = headers.join(',') + '\n';
+  let csv = headers.map(csvCell).join(',') + '\n';
   state.csvRows.forEach(row => {
-    csv += headers.map(h => row[h] !== undefined ? row[h] : '').join(',') + '\n';
+    csv += headers.map(h => csvCell(row[h])).join(',') + '\n';
   });
-  const blob = new Blob([csv], { type: 'text/csv' });
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -5258,20 +5399,28 @@ $('exportReportBtn').addEventListener('click', () => {
   const dateStr = new Date().toLocaleString();
   const vci = $('deviceSelect').value || state.activeDevice || 'J2534 PassThru';
   const profile = $('profileSelect').value;
-  let reportHtml = `<!doctype html><html><head><meta charset="utf-8"><meta name="author" content="Kaan Yıldırım — https://kaanyildirim.com/"><title>Volvo PassThru CEM · Health Report (by Kaan Yıldırım)</title>
+  let reportHtml = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline';"><meta name="author" content="Kaan Yıldırım — https://kaanyildirim.com/"><title>Volvo PassThru CEM · Health Report (by Kaan Yıldırım)</title>
   <style>body{font-family:sans-serif;padding:24px;color:#0f172a}table{width:100%;border-collapse:collapse;margin:16px 0}th,td{border:1px solid #cbd5e1;padding:8px;text-align:left}th{background:#f1f5f9}.rep-foot{margin-top:24px;padding-top:10px;border-top:1px solid #cbd5e1;font-size:12px;color:#475569}</style>
   </head><body>
   <h2>Volvo PassThru CEM · Vehicle Health Report</h2>
-  <p><strong>Generated:</strong> ${dateStr} · <strong>Interface:</strong> ${vci} · <strong>Platform:</strong> ${profile}</p>
-  <p><strong>Software:</strong> Volvo PassThru CEM v2.30.02 (GPL-3.0) by <a href="https://kaanyildirim.com/" target="_blank" rel="noopener">Kaan Yıldırım</a> · <a href="https://github.com/AyemKaan/volvo-passthru-cem" target="_blank" rel="noopener">GitHub</a></p>
+  <p><strong>Generated:</strong> ${escapeHtml(dateStr)} · <strong>Interface:</strong> ${escapeHtml(vci)} · <strong>Platform:</strong> ${escapeHtml(profile)}</p>
+  <p><strong>Software:</strong> Volvo PassThru CEM v2.30.03 (GPL-3.0) by <a href="https://kaanyildirim.com/" target="_blank" rel="noopener">Kaan Yıldırım</a> · <a href="https://github.com/AyemKaan/volvo-passthru-cem" target="_blank" rel="noopener">GitHub</a></p>
   <h3>1. Control Units Status</h3>
   <table><tr><th>Module</th><th>Bus</th><th>Address</th><th>Status</th><th>DTCs</th></tr>`;
   volvoModulesCatalog.forEach(m => {
-    reportHtml += `<tr><td><strong>${m.id}</strong></td><td>${m.bus}</td><td>${m.addr}</td><td>${m.status}</td><td>${m.dtcCount}</td></tr>`;
+    reportHtml += `<tr><td><strong>${escapeHtml(m.id)}</strong></td><td>${escapeHtml(m.bus)}</td><td>${escapeHtml(m.addr)}</td><td>${escapeHtml(m.status)}</td><td>${escapeHtml(m.dtcCount)}</td></tr>`;
   });
   reportHtml += `</table><h3>2. Diagnostic Trouble Codes (DTC)</h3>`;
-  reportHtml += $('dtcs').innerHTML ? `<table>${$('dtcs').innerHTML}</table>` : `<p>No trouble codes present.</p>`;
-  reportHtml += `<div class="rep-foot">Volvo PassThru CEM v2.30.02 (GPL-3.0) · by <a href="https://kaanyildirim.com/" target="_blank" rel="noopener">Kaan Yıldırım</a> · <a href="https://kaanyildirim.com/" target="_blank" rel="noopener">kaanyildirim.com</a> · <a href="https://github.com/AyemKaan/volvo-passthru-cem" target="_blank" rel="noopener">https://github.com/AyemKaan/volvo-passthru-cem</a></div></body></html>`;
+  if (Array.isArray(state.dtcs) && state.dtcs.length > 0) {
+    reportHtml += `<table><tr><th>Code</th><th>Module</th><th>Status</th><th>Description</th></tr>`;
+    state.dtcs.forEach(d => {
+      reportHtml += `<tr><td>${escapeHtml(d.code)}</td><td>${escapeHtml(d.module)}</td><td>${escapeHtml(d.status)}</td><td>${escapeHtml(d.description || d.desc || '')}</td></tr>`;
+    });
+    reportHtml += `</table>`;
+  } else {
+    reportHtml += `<p>No trouble codes present.</p>`;
+  }
+  reportHtml += `<div class="rep-foot">Volvo PassThru CEM v2.30.03 (GPL-3.0) · by <a href="https://kaanyildirim.com/" target="_blank" rel="noopener">Kaan Yıldırım</a> · <a href="https://kaanyildirim.com/" target="_blank" rel="noopener">kaanyildirim.com</a> · <a href="https://github.com/AyemKaan/volvo-passthru-cem" target="_blank" rel="noopener">https://github.com/AyemKaan/volvo-passthru-cem</a></div></body></html>`;
 
   const blob = new Blob([reportHtml], { type: 'text/html' });
   const url = URL.createObjectURL(blob);
@@ -5626,6 +5775,10 @@ window.fixSblBufferChecksums = async function(silentPrompt = false) {
     return res;
   }
   if (res.changed && res.dataBase64) {
+    if (!silentPrompt && !confirm(`Tampondaki imajın checksum alanları değiştirilecektir:\n\n• ${(res.actions || []).join('\n• ')}\n\nOnaylıyor musunuz?`)) {
+      appendClientSblLog('ℹ️ Checksum düzeltmesi kullanıcı tarafından iptal edildi.');
+      return res;
+    }
     const fixedBytes = base64ToUint8Array(res.dataBase64);
     const lbl = sblBuffer.sourceLabel && !sblBuffer.sourceLabel.includes('Checksum')
       ? `${sblBuffer.sourceLabel} · Checksum OK`
@@ -5668,6 +5821,8 @@ async function runSblDryRunPreview() {
     memKind = (sblBuffer.bytes.length <= 4096) ? 'eeprom' : 'flash';
   } else if (target === 'ecm_hs' && sblBuffer.bytes.length === 2097152) {
     memKind = 'flash';
+  } else if (target === 'ecm_hs' && sblBuffer.bytes.length === 262144) {
+    memKind = 'cal';
   }
   const res = await apiCall('sbl_write', {
     target,
@@ -5687,6 +5842,7 @@ async function runSblDryRunPreview() {
     }
   }
   if (res && res.success) {
+    if ($('sblWriteBtn') && !isReadOnlyActive()) $('sblWriteBtn').disabled = false;
     badge.style.background = '#dcfce7';
     badge.style.color = '#14532d';
     badge.style.borderColor = '#86efac';
@@ -5708,7 +5864,10 @@ async function runSblDryRunPreview() {
     badge.style.color = '#92400e';
     badge.style.borderColor = '#f59e0b';
     badge.textContent = `⚠️ ${res.error}`;
+    const autoFixOn = !!($('sblAutoFixCksCheck') && $('sblAutoFixCksCheck').checked);
+    if ($('sblWriteBtn')) $('sblWriteBtn').disabled = isReadOnlyActive() || !(res.canAutoFixChecksum && autoFixOn);
   } else {
+    if ($('sblWriteBtn')) $('sblWriteBtn').disabled = true;
     badge.style.background = '#fee2e2';
     badge.style.color = '#7f1d1d';
     badge.style.borderColor = '#fca5a5';
@@ -6210,6 +6369,7 @@ if ($('sblProbeBtn')) $('sblProbeBtn').addEventListener('click', async () => {
     alert('CEM (0x50 · HS-CAN) için 6-byte HEX PIN gereklidir.');
     return;
   }
+  if (!confirm(`Motor KAPALI (0 RPM), araç SABİT ve Kontak Konum II açık mı?\n${target.toUpperCase()} RAM-SBL canlılık testi başlatılsın mı?`)) return;
   const res = await launchSblJob('sbl_probe', { target, pin }, 'RAM-SBL canlılık testi çalışıyor...');
   if (res && !res.started) {
     const err = res.error || 'Probe başlatılamadı.';
@@ -6226,6 +6386,7 @@ if ($('sblReadBtn')) $('sblReadBtn').addEventListener('click', async () => {
     alert('CEM (0x50 · HS-CAN) okumak için 6-byte HEX PIN gereklidir.');
     return;
   }
+  if (!confirm(`Motor KAPALI (0 RPM), araç SABİT ve Kontak Konum II açık mı?\n${target.toUpperCase()} ${memKind.toUpperCase()} okuma başlatılsın mı?`)) return;
   const res = await launchSblJob('sbl_read', { target, memKind, pin }, `${target.toUpperCase()} ${memKind.toUpperCase()} okunuyor...`);
   if (res && !res.started) {
     const err = res.error || 'Okuma başlatılamadı.';
@@ -6244,10 +6405,10 @@ if ($('sblWriteBtn')) $('sblWriteBtn').addEventListener('click', async () => {
   }
   const target = $('sblTargetSelect').value;
   const memKind = $('sblMemSelect').value;
-  if (memKind !== 'eeprom' && memKind !== 'flash') {
+  if (memKind !== 'eeprom' && memKind !== 'flash' && !(target === 'ecm_hs' && memKind === 'cal')) {
     alert(isTr
-      ? 'Yazma işlemi için Bellek türünden EEPROM veya Flash seçin ("Tam Yedek" yalnızca okuma içindir).'
-      : 'Select EEPROM or Flash as Memory type for writing ("Full Backup" is read-only).');
+      ? 'Yazma işlemi için Bellek türünden EEPROM, Flash veya ECM için Cal (256 KB) seçin ("Tam Yedek" yalnızca okuma içindir).'
+      : 'Select EEPROM, Flash (or Cal 256 KB for ECM) as Memory type for writing.');
     return;
   }
   const pin = window.getCemPin();
@@ -6258,10 +6419,10 @@ if ($('sblWriteBtn')) $('sblWriteBtn').addEventListener('click', async () => {
     return;
   }
   if (!await ensureConnected()) return;
-  const vCheck = checkBatteryVoltageWithPrompt();
+  const vCheck = await checkBatteryVoltageWithPrompt();
   if (!vCheck.ok) return;
 
-  const autoFixChecksums = $('sblAutoFixCksCheck') ? $('sblAutoFixCksCheck').checked : true;
+  const autoFixChecksums = $('sblAutoFixCksCheck') ? $('sblAutoFixCksCheck').checked : false;
   let dryRes = await apiCall('sbl_write', {
     target,
     memKind,
@@ -6372,7 +6533,7 @@ refreshDevices();
 refreshCemCrackerPorts();
 updateSblTargetUi();
 window.refreshSblBackups();
-console.info('%cVolvo PassThru CEM v2.30.02%c by Kaan Yıldırım · https://kaanyildirim.com/ · https://github.com/AyemKaan/volvo-passthru-cem', 'background:#0284c7;color:#fff;padding:2px 6px;border-radius:3px;font-weight:700', 'color:#0f172a;font-weight:600');
+console.info('%cVolvo PassThru CEM v2.30.03%c by Kaan Yıldırım · https://kaanyildirim.com/ · https://github.com/AyemKaan/volvo-passthru-cem', 'background:#0284c7;color:#fff;padding:2px 6px;border-radius:3px;font-weight:700', 'color:#0f172a;font-weight:600');
 </script>
 </body>
 </html>
