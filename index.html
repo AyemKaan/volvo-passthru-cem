@@ -289,7 +289,7 @@ tr:hover td{background:#e0f2fe}
             <button id="vinReadBtn" data-i="vinReadBtn">Read VIN</button>
             <button id="vinDecodeBtn" data-i="vinDecodeBtn">Decode</button>
             <button id="vinWriteBtn" class="primary" data-i="vinWriteBtn">Write VIN</button>
-            <button id="autoDetectBtn" class="primary" style="background:#0284c7;border-color:#0284c7" title="Otomatik Araç, Motor ve Donanım Tespiti"><span class="badge blue" style="background:#0369a1;color:#fff">⚡</span> <span data-i="autoDetectBtn">Auto-Detect Car</span></button>
+            <button id="autoDetectBtn" class="primary" style="background:#0284c7;border-color:#0284c7" title="Automatic Vehicle, Engine & Hardware Detection"><span class="badge blue" style="background:#0369a1;color:#fff">⚡</span> <span data-i="autoDetectBtn">Auto-Detect Car</span></button>
           </div>
           <div id="vinDecodedBadge" class="mono" style="display:none;margin-top:6px;padding:4px 8px;border-radius:3px;background:#0f2e46;color:#7dd3fc;border:1px solid #0284c7;font-size:11px;font-weight:600"></div>
         </div>
@@ -499,7 +499,7 @@ tr:hover td{background:#e0f2fe}
           <button id="backupCodingBtn" data-i="backupCodingBtn">Backup CEM Config (.json)</button>
           <button id="restoreCodingBtn" data-i="restoreCodingBtn">Restore Backup...</button>
         </div>
-        <span id="codingReadStatus" class="mono" style="font-size:11px;color:#475569">CEM: D2 0x50/0x40 (P1/P2) · 0x03C100 Sektör 0 (1 KB)</span>
+        <span id="codingReadStatus" class="mono" style="font-size:11px;color:#475569">CEM: D2 0x50/0x40 (P1/P2) · 0x03C100 Sector 0 (1 KB)</span>
       </div>
       <div class="split">
         <div class="pane pane-tall">
@@ -507,7 +507,7 @@ tr:hover td{background:#e0f2fe}
             <span data-i="codingTableTitle">Volvo CEM Car Configuration & Personalization (Hidden Features)</span>
             <div style="display:flex;gap:6px;align-items:center">
               <span id="codingFilterCount" style="font-size:10.5px;color:#94a3b8">(68 Parameters)</span>
-              <button id="toggleP1RawPaneBtn" style="height:20px;font-size:10.5px;padding:1px 7px;background:#0284c7;color:#fff;border-color:#075985" onclick="toggleP1RawCard()">P1 142-Bayt Ham Harita (Aç/Gizle)</button>
+              <button id="toggleP1RawPaneBtn" style="height:20px;font-size:10.5px;padding:1px 7px;background:#0284c7;color:#fff;border-color:#075985" onclick="toggleP1RawCard()">P1 142-Byte Raw Map (Show/Hide)</button>
             </div>
           </div>
           <div style="display:flex;gap:4px;padding:3px 6px;background:#e2e8f0;border-bottom:1px solid #94a3b8;align-items:center;font-size:11px;flex-wrap:wrap">
@@ -665,7 +665,7 @@ tr:hover td{background:#e0f2fe}
           </select>
           <div style="display:flex;align-items:center;gap:5px;background:#ffffff;padding:2px 7px;border:1px solid #94a3b8;border-radius:3px">
             <span style="font-size:11px;font-weight:700;color:#0f172a">🔑 PIN:</span>
-            <input id="sblPinInput" maxlength="24" class="mono" style="width:148px;height:22px;font-weight:700;text-align:center;font-size:11.5px;color:#0369a1;background:#f8fafc;border:1px solid #cbd5e1;padding:1px 4px" placeholder="AA BB CC DD EE FF" value="" title="CEM 0x50 6-Byte Hex PIN (DIM 0x51 / CEML 0x40 için gerekmez)">
+            <input id="sblPinInput" maxlength="24" class="mono" style="width:148px;height:22px;font-weight:700;text-align:center;font-size:11.5px;color:#0369a1;background:#f8fafc;border:1px solid #cbd5e1;padding:1px 4px" placeholder="AA BB CC DD EE FF" value="" title="CEM 0x50 6-Byte Hex PIN (not required for DIM 0x51 / CEML 0x40)">
           </div>
           <button id="sblProbeBtn" data-i="sblProbeBtn">Test SBL Probe</button>
           <button id="sblReadBtn" class="primary" data-i="sblReadBtn">Read &amp; Backup from ECU</button>
@@ -688,7 +688,7 @@ tr:hover td{background:#e0f2fe}
           <span id="sblHwBadge" class="mono" style="font-size:10.5px;background:#ffffff;border:1px solid #94a3b8;padding:2px 8px;border-radius:3px;color:#334155">HW: -- · MCU: -- · PartID: --</span>
         </div>
         <div id="sblIgnitionBanner" style="padding:6px 10px;border-radius:4px;border:1px solid #0284c7;background:#eff6ff;color:#1e3a8a;font-size:11.5px;font-weight:600;line-height:1.4">
-          🔑 Volvo P1 (C30 / S40 / V50 / C70) Yazma Kuralı: Motor KAPALI (0 RPM), Kontak Konum II. Yazma tamamlandığında kontağı 0'a kapatın, anahtarı çıkarın (5 sn) ve geri takıp Konum II'ye alın.
+          🔑 Volvo P1 (C30 / S40 / V50 / C70) Write Rule: Engine OFF (0 RPM), Ignition Pos II. After writing completes, turn ignition to 0, remove key (5 s), re-insert and turn to Pos II.
         </div>
       </div>
 
@@ -703,9 +703,9 @@ tr:hover td{background:#e0f2fe}
               <span id="sblBufferFile" class="mono" style="font-weight:700;color:#0f172a">--</span>
               <span id="sblBufferSha" class="mono" style="font-size:10.5px;color:#475569">SHA-256: --</span>
               <div style="margin-left:auto;display:flex;gap:5px;flex-wrap:wrap">
-                <button id="sblOpenInTab5Btn" hidden disabled class="primary" data-i="sblOpenInTab5Btn" title="Bu P1 CEM imajını 5. Sekmede açıp CarConfig parametrelerini düzenle">Open CarConfig in Tab 5</button>
-                <button id="sblFixChecksumBtn" hidden disabled data-i="sblFixChecksumBtn" title="Doğrulanmış P1 CEM CarConfig ($C101) ve Ana Flash ($F7FE) checksumlarını günceller">Fix CEM Checksums</button>
-                <button id="sblSaveToBackupsBtn" disabled data-i="sblSaveToBackupsBtn" title="Normalize edilmiş .bin imajını yerel backups/imported/ klasörüne kaydet">Save to Backups</button>
+                <button id="sblOpenInTab5Btn" hidden disabled class="primary" data-i="sblOpenInTab5Btn" title="Open this P1 CEM image in Tab 5 to edit CarConfig parameters">Open CarConfig in Tab 5</button>
+                <button id="sblFixChecksumBtn" hidden disabled data-i="sblFixChecksumBtn" title="Updates verified P1 CEM CarConfig ($C101) and Main Flash ($F7FE) checksums">Fix CEM Checksums</button>
+                <button id="sblSaveToBackupsBtn" disabled data-i="sblSaveToBackupsBtn" title="Save the normalized .bin image to local backups/imported/">Save to Backups</button>
                 <button id="sblDownloadBufferBtn" disabled data-i="sblDownloadBtn">Download (.bin)</button>
                 <button id="sblClearBufferBtn" disabled data-i="sblClearBtn">Clear</button>
               </div>
@@ -714,10 +714,10 @@ tr:hover td{background:#e0f2fe}
               📁 Drag &amp; drop external DIM / CEM (.bin, .eep, .fls, .hex, .s19) here or click to browse
             </div>
             <div id="sblDryRunBadge" class="mono" style="font-size:11px;padding:3px 7px;border-radius:3px;background:#e2e8f0;color:#334155;border:1px solid #cbd5e1">
-              Dry-Run: Okuma veya dosya yükleme bekleniyor...
+              Dry-Run: Waiting for ECU read or external file...
             </div>
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:11px">
-              <label style="display:flex;align-items:center;gap:4px;cursor:pointer;color:#0f172a;font-weight:600" title="Aktifken P1 CEM HS Flash yazmadan önce alınan *_BEFORE.bin yedeğiyle doğrulayıp $C101/$F7FE checksumları otomatik günceller">
+              <label style="display:flex;align-items:center;gap:4px;cursor:pointer;color:#0f172a;font-weight:600" title="When enabled, verifies against the *_BEFORE.bin snapshot and auto-fixes $C101/$F7FE checksums before writing P1 CEM HS Flash">
                 <input id="sblAutoFixCksCheck" type="checkbox" style="height:auto;width:auto">
                 <span data-i="sblAutoFixCksLabel">Auto-Fix $C101/$F7FE Checksums on Write (*_BEFORE verified)</span>
               </label>
@@ -725,7 +725,7 @@ tr:hover td{background:#e0f2fe}
             <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;background:#e2e8f0;padding:4px 6px;border-radius:3px;border:1px solid #cbd5e1">
               <span style="font-size:10.5px;font-weight:700;color:#0f172a" data-i="sblDiffBaseLabel">Ref Backup:</span>
               <select id="sblDiffBaseSelect" style="flex:1;min-width:150px;height:22px;font-size:10.5px">
-                <option value="">-- Yedek Seçin --</option>
+                <option value="">-- Select Backup --</option>
               </select>
               <button id="sblCompareDiffBtn" disabled style="height:22px;font-size:10.5px;padding:0 8px" data-i="sblCompareDiffBtn">Compare with Backup (Diff)</button>
             </div>
@@ -1187,6 +1187,7 @@ const dictionary = {
 
 const $ = id => document.getElementById(id);
 let lang = 'en';
+const L = (tr, en) => (lang === 'tr' ? tr : en);
 let sblBuffer = null; // { bytes: Uint8Array, name: string, sha256: string, b64: string, sourceLabel: string, format: string, addressing: string, hasP1CarConfig: boolean }
 let sblBackupsCache = [];
 let sblDropZoneActive = false;
@@ -1270,11 +1271,20 @@ function updateLanguage(newLang) {
   if ($('p1MapSearch')) $('p1MapSearch').placeholder = t('p1MapSearchPlaceholder');
   if ($('p1AllowCriticalHwLabel')) $('p1AllowCriticalHwLabel').title = t('p1UnlockCritHwTitle');
   if (typeof renderP1RawTable === 'function') renderP1RawTable();
+  if ($('toggleP1RawPaneBtn')) $('toggleP1RawPaneBtn').textContent = L('P1 142-Bayt Ham Harita (Aç/Gizle)', 'P1 142-Byte Raw Map (Show/Hide)');
+  if ($('codingReadStatus') && $('codingReadStatus').textContent.includes('0x03C100')) $('codingReadStatus').textContent = L('CEM: D2 0x50/0x40 (P1/P2) · 0x03C100 Sektör 0 (1 KB)', 'CEM: D2 0x50/0x40 (P1/P2) · 0x03C100 Sector 0 (1 KB)');
+  if ($('sblPinInput')) $('sblPinInput').title = L('CEM 0x50 6-Byte Hex PIN (DIM 0x51 / CEML 0x40 için gerekmez)', 'CEM 0x50 6-Byte Hex PIN (not required for DIM 0x51 / CEML 0x40)');
+  if ($('sblOpenInTab5Btn')) $('sblOpenInTab5Btn').title = L('Bu P1 CEM imajını 5. Sekmede açıp CarConfig parametrelerini düzenle', 'Open this P1 CEM image in Tab 5 to edit CarConfig parameters');
+  if ($('sblFixChecksumBtn')) $('sblFixChecksumBtn').title = L('Doğrulanmış P1 CEM CarConfig ($C101) ve Ana Flash ($F7FE) checksumlarını günceller', 'Updates verified P1 CEM CarConfig ($C101) and Main Flash ($F7FE) checksums');
+  if ($('sblSaveToBackupsBtn')) $('sblSaveToBackupsBtn').title = L('Normalize edilmiş .bin imajını yerel backups/imported/ klasörüne kaydet', 'Save the normalized .bin image to local backups/imported/');
+  if ($('sblAutoFixCksCheck') && $('sblAutoFixCksCheck').parentElement) $('sblAutoFixCksCheck').parentElement.title = L('Aktifken P1 CEM HS Flash yazmadan önce alınan *_BEFORE.bin yedeğiyle doğrulayıp $C101/$F7FE checksumları otomatik günceller', 'When enabled, verifies against the *_BEFORE.bin snapshot and auto-fixes $C101/$F7FE checksums before writing P1 CEM HS Flash');
+  if ($('autoDetectBtn')) $('autoDetectBtn').title = L('Otomatik Araç, Motor ve Donanım Tespiti', 'Automatic Vehicle, Engine & Hardware Detection');
+  if ($('sblDiffBaseSelect') && $('sblDiffBaseSelect').options.length > 0 && $('sblDiffBaseSelect').options[0].value === '') $('sblDiffBaseSelect').options[0].textContent = L('-- Yedek Seçin --', '-- Select Backup --');
   if (!sblBuffer) {
     if ($('sblBufferMeta')) $('sblBufferMeta').textContent = (lang === 'tr') ? 'Tampon Boş' : 'Buffer Empty';
     if ($('sblDryRunBadge')) {
       $('sblDryRunBadge').textContent = (lang === 'tr')
-        ? 'Dry-Run: Okuma veya dosya yükleme bekleniyor...'
+        ? 'Dry-Run: Waiting for ECU read or external file...'
         : 'Dry-Run: Waiting for ECU read or external file...';
     }
   }
@@ -2644,38 +2654,38 @@ const hiddenFeatures = [
       },
       {
             "val": 1935,
-            "textEn": "195/65 R15 (Circumference 1935mm - Eco / Winter 15 inç Wheel)",
+            "textEn": "195/65 R15 (Circumference 1935mm - Eco / Winter 15 in Wheel)",
             "textTr": "195/65 R15 (Çevre 1935mm - Standart 15 inç Jant / Kışlık)"
       },
       {
             "val": 1968,
-            "textEn": "205/50 R17 (Circumference 1968mm - Sport 17 inç Wheel)",
+            "textEn": "205/50 R17 (Circumference 1968mm - Sport 17 in Wheel)",
             "textTr": "205/50 R17 (Çevre 1968mm - Spor 17 inç Jant)"
       },
       {
             "val": 1993,
-            "textEn": "225/45 R17 (Circumference 1993mm - Wide Sport 17 inç)",
-            "textTr": "225/45 R17 (Çevre 1993mm - Geniş Taban 17 inç)"
+            "textEn": "225/45 R17 (Circumference 1993mm - Wide Sport 17 in)",
+            "textTr": "225/45 R17 (Çevre 1993mm - Geniş Taban 17 in)"
       },
       {
             "val": 1975,
-            "textEn": "215/45 R18 (Circumference 1975mm - R-Design 18 inç Low Profile)",
+            "textEn": "215/45 R18 (Circumference 1975mm - R-Design 18 in Low Profile)",
             "textTr": "215/45 R18 (Çevre 1975mm - R-Design 18 inç İnce Yanak)"
       },
       {
             "val": 2002,
-            "textEn": "225/40 R18 (Circumference 2002mm - Ultra Sport 18 inç)",
-            "textTr": "225/40 R18 (Çevre 2002mm - Ultra Spor 18 inç)"
+            "textEn": "225/40 R18 (Circumference 2002mm - Ultra Sport 18 in)",
+            "textTr": "225/40 R18 (Çevre 2002mm - Ultra Spor 18 in)"
       },
       {
             "val": 2027,
-            "textEn": "235/40 R18 (Circumference 2027mm - S60 / V60 R-Design 18 inç)",
-            "textTr": "235/40 R18 (Çevre 2027mm - S60 / V60 R-Design 18 inç)"
+            "textEn": "235/40 R18 (Circumference 2027mm - S60 / V60 R-Design 18 in)",
+            "textTr": "235/40 R18 (Çevre 2027mm - S60 / V60 R-Design 18 in)"
       },
       {
             "val": 2052,
-            "textEn": "245/40 R18 (Circumference 2052mm - S60 R / V70 R / S80 II / Wide 18 inç)",
-            "textTr": "245/40 R18 (Çevre 2052mm - S60 R / V70 R / S80 II / Geniş 18 inç)"
+            "textEn": "245/40 R18 (Circumference 2052mm - S60 R / V70 R / S80 II / Wide 18 in)",
+            "textTr": "245/40 R18 (Çevre 2052mm - S60 R / V70 R / S80 II / Geniş 18 in)"
       },
       {
             "val": 1970,
@@ -2694,8 +2704,8 @@ const hiddenFeatures = [
       },
       {
             "val": 2230,
-            "textEn": "255/50 R19 / 255/45 R20 (Circumference 2230mm - Large SUV 19/20 inç)",
-            "textTr": "255/50 R19 / 255/45 R20 (Çevre 2230mm - Geniş SUV 19/20 inç)"
+            "textEn": "255/50 R19 / 255/45 R20 (Circumference 2230mm - Large SUV 19/20 in)",
+            "textTr": "255/50 R19 / 255/45 R20 (Çevre 2230mm - Geniş SUV 19/20 in)"
       }
 ]
   },
@@ -3023,9 +3033,9 @@ function renderModulesTable() {
     } else if (m.status === 'FAULT') {
       statusBadge = `<span class="tag-fault">● ${m.status} (${m.dtcCount} DTC)</span>`;
     } else if (m.status === 'NO_RESPONSE') {
-      statusBadge = '<span class="tag-none" style="color:#64748b">○ Yanıt Yok</span>';
+      statusBadge = `<span class="tag-none" style="color:#64748b">○ ${L('Yanıt Yok', 'No Response')}</span>`;
     } else {
-      statusBadge = '<span class="tag-none" style="color:#64748b">○ Taranmadı</span>';
+      statusBadge = `<span class="tag-none" style="color:#64748b">○ ${L('Taranmadı', 'Not Scanned')}</span>`;
     }
     tr.innerHTML = `
       <td class="mono"><strong>${m.id}</strong></td>
@@ -3495,7 +3505,7 @@ function renderHiddenFeatures() {
       </td>
       <td>${optHtml}</td>
       <td>
-        <button class="primary" style="width:100%" onclick="saveFeatureSetting('${hf.id}')" ${!isSupported ? 'disabled title="Bu parametre P1 CarConfig ($C100) üzerinde desteklenmiyor"' : ''}>
+        <button class="primary" style="width:100%" onclick="saveFeatureSetting('${hf.id}')" ${!isSupported ? `disabled title="${L('Bu parametre P1 CarConfig ($C100) üzerinde desteklenmiyor', 'This parameter is not supported on P1 CarConfig ($C100)')}"` : ''}>
           ${lang === 'tr' ? 'Yaz' : 'Write'}
         </button>
       </td>
@@ -3896,7 +3906,7 @@ async function lookupDtcReference() {
 }
 
 async function refreshDevices() {
-  $('activity').textContent = 'J2534 donanımları taranıyor...';
+  $('activity').textContent = L('J2534 donanımları taranıyor...', 'Scanning J2534 interfaces...');
   const res = await apiCall('list_devices');
   const sel = $('deviceSelect');
   sel.innerHTML = '';
@@ -3914,13 +3924,13 @@ async function refreshDevices() {
     });
     sel.selectedIndex = preferredIndex;
     state.activeDevice = sel.value;
-    $('activity').textContent = `Hazır: ${sel.options[preferredIndex].text}`;
+    $('activity').textContent = `${L('Hazır', 'Ready')}: ${sel.options[preferredIndex].text}`;
   } else {
     const opt = document.createElement('option');
     opt.value = '';
-    opt.textContent = 'J2534 Donanımı Bulunamadı';
+    opt.textContent = L('J2534 Donanımı Bulunamadı', 'No J2534 Device Found');
     sel.appendChild(opt);
-    $('activity').textContent = 'Kayıtlı J2534 cihazı bulunamadı. Sürücü yükleyin.';
+    $('activity').textContent = L('Kayıtlı J2534 cihazı bulunamadı. Sürücü yükleyin.', 'No registered J2534 device found. Install a driver.');
   }
 }
 
@@ -3963,7 +3973,7 @@ if ($('customConnect')) $('customConnect').addEventListener('click', async () =>
     $('connection').textContent = 'DISCONNECTED';
     $('connLed').classList.remove('on');
     $('voltage').textContent = '-- V';
-    const errMsg = (res && (res.message || res.error)) ? (res.message || res.error) : 'Özel J2534 DLL yüklenemedi.';
+    const errMsg = (res && (res.message || res.error)) ? (res.message || res.error) : L('Özel J2534 DLL yüklenemedi.', 'Failed to load custom J2534 DLL.');
     $('activity').textContent = `❌ ${errMsg}`;
     logTo('serviceLog', `❌ DLL HATASI: ${errMsg}`);
     alert(errMsg);
@@ -4000,17 +4010,17 @@ if ($('strictReadOnlyChk')) $('strictReadOnlyChk').addEventListener('change', as
 async function ensureConnected() {
   if (state.connected) return true;
   const device = $('deviceSelect').value;
-  $('activity').textContent = `J2534 bağlantısı başlatılıyor (${device})...`;
-  logTo('serviceLog', `J2534 bağlantısı başlatılıyor: ${device}...`);
+  $('activity').textContent = L(`J2534 bağlantısı başlatılıyor (${device})...`, `Connecting to J2534 (${device})...`);
+  logTo('serviceLog', L(`J2534 bağlantısı başlatılıyor: ${device}...`, `Starting J2534 connection: ${device}...`));
   const res = await apiCall('connect', { device, profile: $('profileSelect').value, readOnly: !!($('strictReadOnlyChk') && $('strictReadOnlyChk').checked) });
   if (res && res.success) {
     state.connected = true;
     syncReadOnlyUi(!!res.readOnlySession, !!res.readOnlySession && res.readOnlyReason === 'PJB_0x4F_MS_CAN');
     $('connLed').classList.add('on');
     $('voltage').textContent = (res.voltage && res.voltage > 0) ? res.voltage.toFixed(1) + ' V' : '-- V';
-    $('activity').textContent = `Bağlandı: ${device}`;
+    $('activity').textContent = L(`Bağlandı: ${device}`, `Connected: ${device}`);
     updateBusStatusBadge(res);
-    logTo('serviceLog', `J2534 Arayüzü başarıyla açıldı: ${res.message || device}`);
+    logTo('serviceLog', L(`J2534 Arayüzü başarıyla açıldı: ${res.message || device}`, `J2534 interface opened: ${res.message || device}`));
     if (res.cemType && $('cemHardwareBadge')) {
       $('cemHardwareBadge').textContent = `${res.cemType} #${res.cemPartNumber}`;
     }
@@ -4020,9 +4030,9 @@ async function ensureConnected() {
     $('connection').textContent = 'DISCONNECTED';
     $('connLed').classList.remove('on');
     $('voltage').textContent = '-- V';
-    const errMsg = (res && res.message) ? res.message : 'Bağlantı kurulamadı. Kontak Konum II (ışıklar yanık) açık ve OBD kablosu tam takılı olmalıdır.';
+    const errMsg = (res && res.message) ? res.message : L('Bağlantı kurulamadı. Kontak Konum II (ışıklar yanık) açık ve OBD kablosu tam takılı olmalıdır.', 'Connection failed. Ensure Ignition Pos II is ON and the OBD cable is firmly seated.');
     $('activity').textContent = `❌ ${errMsg}`;
-    logTo('serviceLog', `❌ BAĞLANTI HATASI: ${errMsg}`);
+    logTo('serviceLog', L(`❌ BAĞLANTI HATASI: ${errMsg}`, `❌ CONNECTION ERROR: ${errMsg}`));
     alert(errMsg);
     return false;
   }
@@ -4053,9 +4063,9 @@ $('connect').addEventListener('click', async () => {
     $('connection').textContent = 'DISCONNECTED';
     $('connLed').classList.remove('on');
     $('voltage').textContent = '-- V';
-    const errMsg = (res && res.message) ? res.message : 'Bağlantı kurulamadı. Kontak Konum II (ışıklar yanık) olmalı ve OBD kablosu takılı olmalıdır.';
+    const errMsg = (res && res.message) ? res.message : L('Bağlantı kurulamadı. Kontak Konum II (ışıklar yanık) olmalı ve OBD kablosu takılı olmalıdır.', 'Connection failed. Ensure Ignition Pos II is ON and the OBD cable is connected.');
     $('activity').textContent = errMsg;
-    logTo('serviceLog', `❌ BAĞLANTI HATASI: ${errMsg}`);
+    logTo('serviceLog', L(`❌ BAĞLANTI HATASI: ${errMsg}`, `❌ CONNECTION ERROR: ${errMsg}`));
     alert(errMsg);
   }
 });
@@ -4101,14 +4111,14 @@ $('scan').addEventListener('click', async () => {
       $('activity').textContent = res.message || `Scan complete. ${state.dtcs.length} DTC(s) found.`;
       logTo('serviceLog', `Scan Complete: ${res.message || ''}`);
     } else {
-      dtcTable.innerHTML = `<tr><td colspan="4" style="text-align:center;color:#15803d;padding:12px"><strong>✅ Yanıt veren modüllerde (${respondedSet.size} modül) arıza kodu bulunamadı.</strong></td></tr>`;
+      dtcTable.innerHTML = `<tr><td colspan="4" style="text-align:center;color:#15803d;padding:12px"><strong>✅ ${L(`Yanıt veren modüllerde (${respondedSet.size} modül) arıza kodu bulunamadı.`, `No DTCs found across responding modules (${respondedSet.size} modules).`)}</strong></td></tr>`;
       $('dtcCountBadge').textContent = '(0 DTCs)';
-      $('activity').textContent = res.message || 'Sistem taraması tamamlandı.';
+      $('activity').textContent = res.message || L('Sistem taraması tamamlandı.', 'System scan complete.');
       logTo('serviceLog', `Scan Complete: ${respondedSet.size} responding module(s) reported 0 DTCs.`);
     }
   } else {
     state.dtcs = [];
-    const err = (res && res.error) ? res.error : 'Tarama başarısız oldu. Araç ile iletişim kurulamadı.';
+    const err = (res && res.error) ? res.error : L('Tarama başarısız oldu. Araç ile iletişim kurulamadı.', 'Scan failed. Could not communicate with the vehicle.');
     $('activity').textContent = `❌ ${err}`;
     logTo('serviceLog', `❌ HATA: ${err}`);
     const row = document.createElement('tr');
@@ -4147,7 +4157,7 @@ $('quickClear').addEventListener('click', async () => {
     $('activity').textContent = res.message || `Clear confirmed on: ${listText}`;
     logTo('serviceLog', `DTC Clear (${listText}): ${res.message}`);
   } else {
-    const err = (res && res.error) ? res.error : 'Arıza kodları silinemedi. Donanım bağlı değil.';
+    const err = (res && res.error) ? res.error : L('Arıza kodları silinemedi. Donanım bağlı değil.', 'Could not clear DTCs. No interface connected.');
     logTo('serviceLog', `Global DTC Clear: ${err}`);
     $('activity').textContent = `❌ ${err}`;
     alert(err);
@@ -4202,7 +4212,7 @@ $('imaReadBtn').addEventListener('click', async () => {
       $('activity').textContent = 'IMA response received.';
     }
   } else {
-    const err = (res && res.error) ? res.error : 'IMA kodları okunamadı. Donanım bağlı değil.';
+    const err = (res && res.error) ? res.error : L('IMA kodları okunamadı. Donanım bağlı değil.', 'Could not read IMA codes. No interface connected.');
     logTo('serviceLog', `❌ HATA: ${err}`);
     $('activity').textContent = `❌ ${err}`;
     alert(err);
@@ -4231,7 +4241,7 @@ $('imaWriteBtn').addEventListener('click', async () => {
     logTo('serviceLog', res.message);
     $('activity').textContent = 'IMA Codes written and verified.';
   } else {
-    const err = (res && res.error) ? res.error : 'IMA kodları yazılamadı.';
+    const err = (res && res.error) ? res.error : L('IMA kodları yazılamadı.', 'Failed to write IMA codes.');
     logTo('serviceLog', `❌ HATA: ${err}`);
     $('activity').textContent = `❌ ${err}`;
     alert(err);
@@ -4242,7 +4252,7 @@ $('imaWriteBtn').addEventListener('click', async () => {
 async function autoDetectVehicle(notify = true) {
   if (notify) {
     logTo('serviceLog', '🔍 Querying CAN & VIN for automatic hardware detection...');
-    $('activity').textContent = 'Araç tespit ediliyor...';
+    $('activity').textContent = L('Araç tespit ediliyor...', 'Detecting vehicle...');
   }
 
   if (!await ensureConnected()) return;
@@ -4272,7 +4282,7 @@ async function autoDetectVehicle(notify = true) {
     const badge = $('detectedHardwareBadge');
     if (badge) {
       badge.style.display = 'inline-block';
-      badge.innerHTML = `🚗 <strong>${escapeHtml(res.model)} (${escapeHtml(res.year)})</strong> | ${escapeHtml(res.engineType)} | EPB: ${res.hasEPB ? '✅ Var' : '❌ Yok'} | DPF: ${res.hasDPF ? '✅ Var' : '❌ Yok'} | AWD: ${res.hasAWD ? '✅ Var' : '❌ FWD'}`;
+      badge.innerHTML = `🚗 <strong>${escapeHtml(res.model)} (${escapeHtml(res.year)})</strong> | ${escapeHtml(res.engineType)} | EPB: ${res.hasEPB ? L('✅ Var', '✅ Yes') : L('❌ Yok', '❌ No')} | DPF: ${res.hasDPF ? L('✅ Var', '✅ Yes') : L('❌ Yok', '❌ No')} | AWD: ${res.hasAWD ? L('✅ Var', '✅ Yes') : '❌ FWD'}`;
     }
 
     // Update table locks & coding list immediately
@@ -4281,10 +4291,10 @@ async function autoDetectVehicle(notify = true) {
     renderHiddenFeatures();
 
     logTo('serviceLog', `✅ AUTO-DETECT COMPLETE: ${res.model} (${res.platform}) | VIN: ${res.vin} | ${res.engineType} | EPB: ${res.hasEPB ? 'YES' : 'NO'} | DPF: ${res.hasDPF ? 'YES' : 'NO'}`);
-    $('activity').textContent = `Tespit Edildi: ${res.model} [${res.vin}]`;
-    if (notify) alert(`✅ Araç Başarıyla Tespit Edildi!\n\nModel: ${res.model} (${res.year})\nVIN: ${res.vin}\nPlatform: ${res.platform}\nMotor: ${res.engineType}\nEl Freni: ${res.hasEPB ? 'Elektronik (EPB)' : 'Mekanik Kol (EPB Yok)'}\nDPF: ${res.hasDPF ? 'Mevcut' : 'Yok'}`);
+    $('activity').textContent = L(`Tespit Edildi: ${res.model} [${res.vin}]`, `Detected: ${res.model} [${res.vin}]`);
+    if (notify) alert(L(`✅ Araç Başarıyla Tespit Edildi!\n\nModel: ${res.model} (${res.year})\nVIN: ${res.vin}\nPlatform: ${res.platform}\nMotor: ${res.engineType}\nEl Freni: ${res.hasEPB ? 'Elektronik (EPB)' : 'Mekanik Kol (EPB Yok)'}\nDPF: ${res.hasDPF ? 'Mevcut' : 'Yok'}`, `✅ Vehicle Detected!\n\nModel: ${res.model} (${res.year})\nVIN: ${res.vin}\nPlatform: ${res.platform}\nEngine: ${res.engineType}\nParking Brake: ${res.hasEPB ? 'Electronic (EPB)' : 'Manual Lever (No EPB)'}\nDPF: ${res.hasDPF ? 'Present' : 'Not Present'}`));
   } else {
-    const err = (res && res.error) ? res.error : 'Araçtan VIN okunamadı. Kontak Konum II (ışıklar yanık) açık olmalı ve OBD kablosu tam takılı olmalıdır.';
+    const err = (res && res.error) ? res.error : L('Araçtan VIN okunamadı. Kontak Konum II (ışıklar yanık) açık olmalı ve OBD kablosu tam takılı olmalıdır.', 'Could not read VIN from vehicle. Ensure Ignition Pos II is ON and OBD cable is connected.');
     $('activity').textContent = `❌ ${err}`;
     logTo('serviceLog', `❌ HATA: ${err}`);
     if (notify) alert(err);
@@ -4332,9 +4342,9 @@ $('vinReadBtn').addEventListener('click', async () => {
     decodeVinUi(res.vin);
     logTo('serviceLog', `✅ VIN Readout: ${res.vin}`);
     $('activity').textContent = `VIN: ${res.vin}`;
-    alert(`Okunan Araç Şasi No (VIN):\n${res.vin}`);
+    alert(L(`Okunan Araç Şasi No (VIN):\n${res.vin}`, `Vehicle VIN Readout:\n${res.vin}`));
   } else {
-    const err = (res && res.error) ? res.error : 'VIN okunamadı. Araç bağlantısını ve kontağı kontrol edin.';
+    const err = (res && res.error) ? res.error : L('VIN okunamadı. Araç bağlantısını ve kontağı kontrol edin.', 'Could not read VIN. Check vehicle connection and ignition.');
     $('activity').textContent = `❌ ${err}`;
     logTo('serviceLog', `❌ HATA: ${err}`);
     alert(err);
@@ -4356,7 +4366,7 @@ $('vinWriteBtn').addEventListener('click', async () => {
     logTo('serviceLog', res.message);
     $('activity').textContent = 'VIN write complete.';
   } else {
-    const err = (res && res.error) ? res.error : 'VIN yazılamadı.';
+    const err = (res && res.error) ? res.error : L('VIN yazılamadı.', 'Failed to write VIN.');
     logTo('serviceLog', `❌ HATA: ${err}`);
     $('activity').textContent = `❌ ${err}`;
     alert(err);
@@ -4372,7 +4382,7 @@ window.runActuator = async function(name, ecu, hex, action) {
   if (res && res.success) {
     logTo('actuatorLog', `Actuator [${name}] state changed to ${action}. Response: Positive OK.`);
   } else {
-    const err = (res && res.error) ? res.error : 'Aktüatör komutu başarısız.';
+    const err = (res && res.error) ? res.error : L('Aktüatör komutu başarısız.', 'Actuator command failed.');
     logTo('actuatorLog', `❌ HATA: ${err}`);
     alert(err);
   }
@@ -4399,7 +4409,7 @@ $('identBtn').addEventListener('click', async () => {
     logTo('rawOutput', `Identity Read OK: Module=${id.module}, Serial=${id.serial}`);
     $('activity').textContent = 'Identity loaded.';
   } else {
-    const err = (res && res.error) ? res.error : 'ECU yanıt vermedi. Donanım veya araç bağlı değil.';
+    const err = (res && res.error) ? res.error : L('ECU yanıt vermedi. Donanım veya araç bağlı değil.', 'No ECU response. Interface or vehicle not connected.');
     logTo('rawOutput', `❌ HATA: ${err}`);
     $('activity').textContent = `❌ ${err}`;
     alert(err);
@@ -4427,7 +4437,7 @@ $('readAllIdentBtn').addEventListener('click', async () => {
     logTo('rawOutput', `All ${res.modules.length} module identities retrieved.`);
     $('activity').textContent = 'All identities retrieved.';
   } else {
-    const err = (res && res.error) ? res.error : 'Modül kimlikleri okunamadı. Donanım bağlı değil.';
+    const err = (res && res.error) ? res.error : L('Modül kimlikleri okunamadı. Donanım bağlı değil.', 'Could not read module IDs. No interface connected.');
     logTo('rawOutput', `❌ HATA: ${err}`);
     $('activity').textContent = `❌ ${err}`;
     alert(err);
@@ -4447,7 +4457,7 @@ $('terminalSendBtn').addEventListener('click', async () => {
     logTo('rawOutput', `RX [${bus}] <- Reply:  ${res.reply}`);
     $('activity').textContent = 'Frame sent. Reply received.';
   } else {
-    const err = (res && res.error) ? res.error : 'Terminal çerçevesi gönderilemedi.';
+    const err = (res && res.error) ? res.error : L('Terminal çerçevesi gönderilemedi.', 'Failed to send terminal frame.');
     logTo('rawOutput', `❌ HATA [${bus}]: ${err}`);
     $('activity').textContent = `❌ ${err}`;
     alert(err);
@@ -4477,9 +4487,9 @@ function applyP1CodingPayloadToUi(res) {
     if (res.readOnlySession) {
       syncReadOnlyUi(true, res.readOnlyReason === 'PJB_0x4F_MS_CAN');
     }
-    if (res.source === 'cem_ecu') p1SourceLabel = p1LiveReadOnly ? 'Canlı PJB 0x4F (MS-CAN · Salt-Okunur)' : 'Canlı CEM 0x50';
-    else if (res.source === 'external_file') p1SourceLabel = `Dış Dosya (${res.fileName || res.backupPath || 'CEM'} · ${res.format || ''} ${res.addressing || ''})`;
-    else p1SourceLabel = 'Yerel Doğrulanmış Flash Yedeği';
+    if (res.source === 'cem_ecu') p1SourceLabel = p1LiveReadOnly ? L('Canlı PJB 0x4F (MS-CAN · Salt-Okunur)', 'Live PJB 0x4F (MS-CAN · Read-Only)') : L('Canlı CEM 0x50', 'Live CEM 0x50');
+    else if (res.source === 'external_file') p1SourceLabel = `${L('Dış Dosya', 'External File')} (${res.fileName || res.backupPath || 'CEM'} · ${res.format || ''} ${res.addressing || ''})`;
+    else p1SourceLabel = L('Yerel Doğrulanmış Flash Yedeği', 'Local Verified Flash Backup');
     renderP1RawTable();
   }
 
@@ -4490,9 +4500,9 @@ function applyP1CodingPayloadToUi(res) {
     const hwBadge = $('cemHardwareBadge');
     if (hwBadge) {
       if (res.source === 'cem_ecu') {
-        hwBadge.textContent = p1LiveReadOnly ? `PJB 0x4F (Salt-Okunur) · ${bytes}B · $C101=${csum}` : `CEM Bağlı · ${bytes}B · $C101=${csum}`;
+        hwBadge.textContent = p1LiveReadOnly ? `PJB 0x4F (${L('Salt-Okunur', 'Read-Only')}) · ${bytes}B · $C101=${csum}` : `${L('CEM Bağlı', 'CEM Connected')} · ${bytes}B · $C101=${csum}`;
       } else if (res.source === 'external_file') {
-        hwBadge.textContent = `Dış CEM · ${res.imageKind || bytes + 'B'} · $C101=${csum}`;
+        hwBadge.textContent = `${L('Dış CEM', 'External CEM')} · ${res.imageKind || bytes + 'B'} · $C101=${csum}`;
       } else {
         hwBadge.textContent = `Yerel Yedek · ${bytes}B · $C101=${csum}`;
       }
@@ -4504,9 +4514,9 @@ function applyP1CodingPayloadToUi(res) {
         hwBadge.style.background = '#dcfce7';
       }
     }
-    logTo('codingLog', `✅ ${proto} | ${bytes} bayt okundu | Checksum: ${csum} (${res.checksumValid ? 'GEÇERLİ' : 'KONTROL EDİN'})`);
+    logTo('codingLog', `✅ ${proto} | ${bytes} ${L('bayt okundu', 'bytes read')} | Checksum: ${csum} (${res.checksumValid ? L('GEÇERLİ', 'VALID') : L('KONTROL EDİN', 'CHECK')})`);
     if (p1LiveReadOnly) {
-      logTo('codingLog', '⚠️ PJB 0x4F (MS-CAN) salt-okunur modda yüklendi. Dry-Run önizleme serbesttir; canlı yazma bu varyantta kilitlidir.');
+      logTo('codingLog', L('⚠️ PJB 0x4F (MS-CAN) salt-okunur modda yüklendi. Dry-Run önizleme serbesttir; canlı yazma bu varyantta kilitlidir.', '⚠️ PJB 0x4F (MS-CAN) loaded in read-only mode. Dry-Run preview is allowed; live writes are locked on this variant.'));
     }
     if (res.backupPath) logTo('codingLog', `Kaynak dosya: ${res.backupPath}`);
     if (res.sha256) logTo('codingLog', `SHA-256: ${res.sha256}`);
@@ -4515,11 +4525,11 @@ function applyP1CodingPayloadToUi(res) {
       logTo('codingLog', `VEHICLE INFO (0xB9 0xFB): ${res.vehicleInfoHex}`);
     }
     if (res.source === 'external_file' && res.fsecHex && !res.fsecValid) {
-      logTo('codingLog', `⚠️ Uyarı: FSEC=${res.fsecHex} (!= 0xFE) — kilitli veya kısmi imaj; 6. sekmeden Flash yazımı engellenir.`);
+      logTo('codingLog', L(`⚠️ Uyarı: FSEC=${res.fsecHex} (!= 0xFE) — kilitli veya kısmi imaj; 6. sekmeden Flash yazımı engellenir.`, `⚠️ Warning: FSEC=${res.fsecHex} (!= 0xFE) — locked or partial image; Flash writing from Tab 6 is blocked.`));
     }
-    $('activity').textContent = `CEM CarConfig yüklendi (${proto}, ${bytes} bayt · ${csum}).`;
+    $('activity').textContent = L(`CEM CarConfig yüklendi (${proto}, ${bytes} bayt · ${csum}).`, `CEM CarConfig loaded (${proto}, ${bytes} bytes · ${csum}).`);
   } else {
-    logTo('codingLog', `CEM yanıt vermedi ve yerel yedek bulunamadı; katalog varsayılanları gösteriliyor.`);
+    logTo('codingLog', L('CEM yanıt vermedi ve yerel yedek bulunamadı; katalog varsayılanları gösteriliyor.', 'No CEM response and no local backup found; showing catalog defaults.'));
     $('activity').textContent = 'CEM offline catalog defaults loaded.';
   }
 }
@@ -4527,24 +4537,24 @@ function applyP1CodingPayloadToUi(res) {
 function readExternalFileBytes(file, onLoaded) {
   if (!file) return;
   if (file.size <= 0 || file.size > 2621440) {
-    alert('Geçersiz dosya boyutu (ham .bin için maks 1 MB, .hex/.s19 için maks 2.5 MB desteklenir).');
+    alert(L('Geçersiz dosya boyutu (ham .bin için maks 1 MB, .hex/.s19 için maks 2.5 MB desteklenir).', 'Invalid file size (max 1 MB for raw .bin, 2.5 MB for .hex/.s19).'));
     return;
   }
   const reader = new FileReader();
   reader.onload = evt => onLoaded(new Uint8Array(evt.target.result));
-  reader.onerror = () => alert('Dosya okunamadı.');
+  reader.onerror = () => alert(L('Dosya okunamadı.', 'Could not read file.'));
   reader.readAsArrayBuffer(file);
 }
 
 window.loadExternalCemBytes = async function(rawBytes, fileName) {
-  logTo('codingLog', `Dış CEM dosyası yükleniyor: ${fileName} (${rawBytes.length} B)...`);
-  $('activity').textContent = `Dış CEM dosyası çözümleniyor: ${fileName}...`;
+  logTo('codingLog', L(`Dış CEM dosyası yükleniyor: ${fileName} (${rawBytes.length} B)...`, `Loading external CEM file: ${fileName} (${rawBytes.length} B)...`));
+  $('activity').textContent = L(`Dış CEM dosyası çözümleniyor: ${fileName}...`, `Parsing external CEM file: ${fileName}...`);
   const res = await apiCall('cem_p1_load_external', {
     fileName,
     dataBase64: uint8ArrayToBase64(rawBytes)
   });
   if (!res || !res.success || !res.features) {
-    const err = (res && res.error) ? res.error : 'Dış CEM dosyası açılamadı.';
+    const err = (res && res.error) ? res.error : L('Dış CEM dosyası açılamadı.', 'Failed to open external CEM file.');
     logTo('codingLog', `❌ HATA: ${err}`);
     $('activity').textContent = `❌ ${err}`;
     alert(err);
@@ -4575,16 +4585,16 @@ window.loadExternalCemBytes = async function(rawBytes, fileName) {
 async function loadCodingFromSource(useLocalBackup = false) {
   if (!useLocalBackup && !await ensureConnected()) return;
   logTo('codingLog', useLocalBackup
-    ? 'Yerel doğrulanmış Flash/CarConfig yedeği okunuyor (çevrimdışı)...'
+    ? L('Yerel doğrulanmış Flash/CarConfig yedeği okunuyor (çevrimdışı)...', 'Loading local verified Flash/CarConfig backup (offline)...')
     : 'CEM Car Configuration verisi okunuyor...');
-  $('activity').textContent = useLocalBackup ? 'Yerel yedekten CarConfig yükleniyor...' : 'Reading CEM configuration...';
+  $('activity').textContent = useLocalBackup ? L('Yerel yedekten CarConfig yükleniyor...', 'Loading CarConfig from local backup...') : L('CEM yapılandırması okunuyor...', 'Reading CEM configuration...');
   const res = await apiCall('read_coding', { useLocalBackup });
   if (res && res.success && res.features) {
     p1ExternalFile = null;
     updateP1ExternalToolbar();
     applyP1CodingPayloadToUi(res);
   } else {
-    const err = (res && res.error) ? res.error : 'CEM yapılandırması okunamadı.';
+    const err = (res && res.error) ? res.error : L('CEM yapılandırması okunamadı.', 'Could not read CEM configuration.');
     logTo('codingLog', `❌ HATA: ${err}`);
     $('activity').textContent = `❌ ${err}`;
     alert(err);
@@ -4660,18 +4670,21 @@ async function checkBatteryVoltageWithPrompt() {
         ? `DİKKAT: Akü voltajı ${volt.toFixed(1)}V (Yetersiz!).\n\nCEM Flash/EEPROM yazma sırasında voltaj düşüşü beynin kilitlenmesine neden olabilir.\nLütfen en az 12.2V akü şarj cihazı bağlayıp tekrar deneyin.`
         : `VOLTAGE SAFETY LOCK: Battery is ${volt.toFixed(1)}V (Minimum 12.2V required).`;
       alert(warnMsg);
-      logTo('codingLog', `[SAFETY LOCK] Yazma iptal edildi: Akü voltajı (${volt.toFixed(1)}V) < 12.2V.`);
+      logTo('codingLog', L(`[SAFETY LOCK] Yazma iptal edildi: Akü voltajı (${volt.toFixed(1)}V) < 12.2V.`, `[SAFETY LOCK] Write aborted: Battery voltage (${volt.toFixed(1)}V) < 12.2V.`));
       return { ok: false, allowUnmeasured: false, volt };
     }
     return { ok: true, allowUnmeasured: false, volt };
   }
-  const okConfirm = confirm(
+  const okConfirm = confirm(L(
     'Adaptör üzerinden gerçek akü voltajı ölçülemedi (Teensy PCB Pin-16 VBATT hattı yok veya -- V).\n\n' +
     'Harici akü takviye / şarj cihazı (>= 12.5V) bağlı ve Kontak II (Açık) konumunda mı?\n' +
-    'Evet derseniz P1 Flash Sektör 0 yazma kilidi onayınızla açılacaktır.'
-  );
+    'Evet derseniz P1 Flash Sektör 0 yazma kilidi onayınızla açılacaktır.',
+    'Battery voltage could not be measured via the adapter (no VBATT pin or -- V).\n\n' +
+    'Is an external battery maintainer (>= 12.5V) connected with Ignition Pos II ON?\n' +
+    'Click OK to unlock P1 Flash Sector 0 writing with your confirmation.'
+  ));
   if (!okConfirm) {
-    logTo('codingLog', '[SAFETY LOCK] Voltaj ölçülemediği için kullanıcı tarafından iptal edildi.');
+    logTo('codingLog', L('[SAFETY LOCK] Voltaj ölçülemediği için kullanıcı tarafından iptal edildi.', '[SAFETY LOCK] Cancelled by user because battery voltage could not be measured.'));
     return { ok: false, allowUnmeasured: false, volt: 0 };
   }
   return { ok: true, allowUnmeasured: true, volt: 0 };
@@ -4680,10 +4693,12 @@ async function checkBatteryVoltageWithPrompt() {
 async function callP1WriteWithVoltageRetry(payload) {
   let res = await apiCall('write_p1_carconfig', payload);
   if (res && !res.success && res.errorCode === 'VOLTAGE_UNMEASURED' && !payload.allowUnmeasuredVoltage) {
-    const okConfirm = confirm(
+    const okConfirm = confirm(L(
       'Donanım akü voltajı ölçemedi (0.0V / Teensy VBATT yok).\n\n' +
-      'Harici akü takviye cihazı (>= 12.5V) bağlı olduğundan eminseniz TAMAM ile devam edin.'
-    );
+      'Harici akü takviye cihazı (>= 12.5V) bağlı olduğundan eminseniz TAMAM ile devam edin.',
+      'Hardware could not measure battery voltage (0.0V / no VBATT pin).\n\n' +
+      'Click OK to continue only if an external battery maintainer (>= 12.5V) is connected.'
+    ));
     if (okConfirm) {
       res = await apiCall('write_p1_carconfig', { ...payload, allowUnmeasuredVoltage: true });
     }
@@ -4695,13 +4710,13 @@ if ($('dryRunP1Btn')) {
   $('dryRunP1Btn').addEventListener('click', async () => {
     const updates = getP1PendingUpdates();
     if (updates.length === 0) {
-      alert('Önizlenecek değişiklik yok. Önce P1 tablosundan veya menüden bir özellik değiştirin.');
+      alert(L('Önizlenecek değişiklik yok. Önce P1 tablosundan veya menüden bir özellik değiştirin.', 'No changes to preview. Modify a feature in the P1 table or menu first.'));
       return;
     }
     const allowCriticalHw = $('p1AllowCriticalHw') ? $('p1AllowCriticalHw').checked : false;
     let res;
     if (p1ExternalFile && p1ExternalFile.b64) {
-      logTo('codingLog', `Dış CEM dosyası (${p1ExternalFile.name}) Dry-Run önizlemesi (${updates.length} bayt)...`);
+      logTo('codingLog', L(`Dış CEM dosyası (${p1ExternalFile.name}) Dry-Run önizlemesi (${updates.length} bayt)...`, `External CEM file (${p1ExternalFile.name}) Dry-Run preview (${updates.length} bytes)...`));
       res = await apiCall('cem_p1_patch_external', {
         fileName: p1ExternalFile.name,
         dataBase64: p1ExternalFile.b64,
@@ -4710,15 +4725,15 @@ if ($('dryRunP1Btn')) {
         dryRun: true
       });
     } else {
-      logTo('codingLog', `P1 Sektör 0 Dry-Run simülasyonu çalıştırılıyor (${updates.length} bayt)...`);
+      logTo('codingLog', L(`P1 Sektör 0 Dry-Run simülasyonu çalıştırılıyor (${updates.length} bayt)...`, `Running P1 Sector 0 Dry-Run simulation (${updates.length} bytes)...`));
       res = await apiCall('write_p1_carconfig', { dryRun: true, updates, allowCriticalHw });
     }
     if (res && res.success) {
-      const baseDesc = p1ExternalFile ? `Dış Dosya (${p1ExternalFile.name})` : res.baseline;
+      const baseDesc = p1ExternalFile ? `${L('Dış Dosya', 'External File')} (${p1ExternalFile.name})` : res.baseline;
       const isoOk = p1ExternalFile ? res.isolationOk : res.sectorIsolationOk;
-      const extraWords = p1ExternalFile ? '' : ` | Yazılacak kelime: ${res.nonBlankWordsToProgram}`;
-      logTo('codingLog', `✅ DRY-RUN BAŞARILI (Dosya/Flash'a dokunulmadı) | Baz: ${baseDesc}`);
-      logTo('codingLog', `   Checksum ($C101): ${res.oldChecksumHex} → ${res.newChecksumHex}${extraWords} | İzolasyon: ${isoOk ? 'TAM' : 'HATA'}`);
+      const extraWords = p1ExternalFile ? '' : ` | ${L('Yazılacak kelime', 'Words to program')}: ${res.nonBlankWordsToProgram}`;
+      logTo('codingLog', L(`✅ DRY-RUN BAŞARILI (Dosya/Flash'a dokunulmadı) | Baz: ${baseDesc}`, `✅ DRY-RUN PASSED (File/Flash untouched) | Baseline: ${baseDesc}`));
+      logTo('codingLog', L(`   Checksum ($C101): ${res.oldChecksumHex} → ${res.newChecksumHex}${extraWords} | İzolasyon: ${isoOk ? 'TAM' : 'HATA'}`, `   Checksum ($C101): ${res.oldChecksumHex} → ${res.newChecksumHex}${extraWords} | Isolation: ${isoOk ? 'OK' : 'FAIL'}`));
       if (Array.isArray(res.diffs)) {
         res.diffs.forEach(d => {
           logTo('codingLog', `   • Byte[${d.byte}] ${d.cpuAddr} (${(lang === 'tr') ? d.nameTr : (d.name || d.nameTr)}): ${d.oldHex} (${d.oldVal}) → ${d.newHex} (${d.newVal})`);
@@ -4726,7 +4741,7 @@ if ($('dryRunP1Btn')) {
       }
       $('activity').textContent = `P1 Dry-Run: ${res.changedCount} değişiklik doğrulandı (${res.oldChecksumHex} → ${res.newChecksumHex}).`;
     } else {
-      const err = (res && res.error) ? res.error : 'Dry-Run başarısız.';
+      const err = (res && res.error) ? res.error : L('Dry-Run başarısız.', 'Dry-Run failed.');
       logTo('codingLog', `❌ DRY-RUN HATA: ${err}`);
       alert(err);
     }
@@ -4735,7 +4750,7 @@ if ($('dryRunP1Btn')) {
 
 async function patchExternalCemIfNeeded(saveToBackups) {
   if (!p1ExternalFile || !p1ExternalFile.bytes) {
-    alert('Önce "Dış CEM Dosyası Aç" ile bir P1 CEM dosyası yükleyin.');
+    alert(L('Önce "Dış CEM Dosyası Aç" ile bir P1 CEM dosyası yükleyin.', 'Load a P1 CEM file with "Open External CEM File" first.'));
     return null;
   }
   const updates = getP1PendingUpdates();
@@ -4757,7 +4772,7 @@ async function patchExternalCemIfNeeded(saveToBackups) {
     saveToBackups: !!saveToBackups
   });
   if (!res || !res.success || !res.patchedDataBase64) {
-    const err = (res && res.error) ? res.error : 'Dış CEM dosyası yamalanamadı.';
+    const err = (res && res.error) ? res.error : L('Dış CEM dosyası yamalanamadı.', 'Failed to patch external CEM file.');
     logTo('codingLog', `❌ YAMA HATA: ${err}`);
     alert(err);
     return null;
@@ -4780,15 +4795,15 @@ if ($('exportPatchedCemBtn')) {
     if (!patched) return;
     downloadUint8Array(patched.bytes, patched.fileName);
     if (patched.unchanged) {
-      logTo('codingLog', `📥 Değişiklik yok — normalize edilmiş ham .bin indirildi: ${patched.fileName} (${patched.bytes.length} B)`);
+      logTo('codingLog', L(`📥 Değişiklik yok — normalize edilmiş ham .bin indirildi: ${patched.fileName} (${patched.bytes.length} B)`, `📥 No changes — downloaded normalized raw .bin: ${patched.fileName} (${patched.bytes.length} B)`));
     } else {
-      logTo('codingLog', `✅ Yamalı .bin oluşturuldu & indirildi: ${patched.fileName} ($C101: ${patched.oldChecksumHex} → ${patched.newChecksumHex})`);
+      logTo('codingLog', L(`✅ Yamalı .bin oluşturuldu & indirildi: ${patched.fileName} ($C101: ${patched.oldChecksumHex} → ${patched.newChecksumHex})`, `✅ Patched .bin created & downloaded: ${patched.fileName} ($C101: ${patched.oldChecksumHex} → ${patched.newChecksumHex})`));
       if (patched.savedRelPath) {
-        logTo('codingLog', `   Yerel yedek kopyası: backups/${patched.savedRelPath}`);
+        logTo('codingLog', `   ${L('Yerel yedek kopyası', 'Local backup copy')}: backups/${patched.savedRelPath}`);
       }
       if (typeof window.refreshSblBackups === 'function') window.refreshSblBackups();
     }
-    $('activity').textContent = `Dış CEM .bin hazır: ${patched.fileName}`;
+    $('activity').textContent = L(`Dış CEM .bin hazır: ${patched.fileName}`, `External CEM .bin ready: ${patched.fileName}`);
   });
 }
 
@@ -4796,11 +4811,11 @@ if ($('sendPatchedCemToSblBtn')) {
   $('sendPatchedCemToSblBtn').addEventListener('click', async () => {
     if (!p1ExternalFile) return;
     if (p1ExternalFile.imageKind !== 'flash_256k' && p1ExternalFile.imageKind !== 'flash_384k') {
-      alert(`6. Sekmede tam Flash yazma için 256 KB veya 384 KB tam Flash imajı gereklidir (mevcut: ${p1ExternalFile.imageKind}). Kısmi 1 KB Sektör-0 / 142 B CarConfig dosyaları yalnızca indirilebilir veya 5. sekmeden canlı araca yazılabilir.`);
+      alert(L(`6. Sekmede tam Flash yazma için 256 KB veya 384 KB tam Flash imajı gereklidir (mevcut: ${p1ExternalFile.imageKind}). Kısmi 1 KB Sektör-0 / 142 B CarConfig dosyaları yalnızca indirilebilir veya 5. sekmeden canlı araca yazılabilir.`, `Full Flash writing in Tab 6 requires a 256 KB or 384 KB full Flash image (current: ${p1ExternalFile.imageKind}). Partial 1 KB Sector-0 / 142 B CarConfig files can only be downloaded or written live from Tab 5.`));
       return;
     }
     if (!p1ExternalFile.fsecValid) {
-      alert(`GÜVENLİK KİLİDİ: Bu dosyada FSEC=${p1ExternalFile.fsecHex || '--'} (!= 0xFE). 6. Sekmede ECU Flash yazmaya uygun değil.`);
+      alert(L(`GÜVENLİK KİLİDİ: Bu dosyada FSEC=${p1ExternalFile.fsecHex || '--'} (!= 0xFE). 6. Sekmede ECU Flash yazmaya uygun değil.`, `SAFETY LOCK: This file has FSEC=${p1ExternalFile.fsecHex || '--'} (!= 0xFE). Not safe to Flash in Tab 6.`));
       return;
     }
     const patched = await patchExternalCemIfNeeded(false);
@@ -4810,40 +4825,40 @@ if ($('sendPatchedCemToSblBtn')) {
     if ($('sblTargetSelect')) $('sblTargetSelect').value = 'cem_hs';
     if ($('sblMemSelect')) $('sblMemSelect').value = 'flash';
     if (typeof updateSblTargetUi === 'function') updateSblTargetUi();
-    await setSblBuffer(patched.bytes, patched.fileName, patched.sha256, '5. Sekme CEM Editörü', false, {
+    await setSblBuffer(patched.bytes, patched.fileName, patched.sha256, L('5. Sekme CEM Editörü', 'Tab 5 CEM Editor'), false, {
       format: p1ExternalFile.format,
       addressing: p1ExternalFile.addressing,
       hasP1CarConfig: true
     });
-    appendClientSblLog(`5. Sekmeden tam Flash buffer'a aktarıldı: ${patched.fileName} (${patched.bytes.length} B)`);
+    appendClientSblLog(L(`5. Sekmeden tam Flash buffer'a aktarıldı: ${patched.fileName} (${patched.bytes.length} B)`, `Sent full Flash buffer from Tab 5: ${patched.fileName} (${patched.bytes.length} B)`));
   });
 }
 
 async function executeAtomicP1BatchWrite(updates) {
   if (!updates || updates.length === 0) {
-    alert('Değiştirilmiş P1 CarConfig baytı bulunamadı.');
+    alert(L('Değiştirilmiş P1 CarConfig baytı bulunamadı.', 'No modified P1 CarConfig bytes found.'));
     return;
   }
   if (p1ExternalFile !== null) {
-    const extMsg = 'Dış dosya modu aktifken doğrudan araca yazma engellidir. Önce canlı CEM okuma yapın veya yamalı .bin dosyasını dışa aktarın.';
+    const extMsg = L('Dış dosya modu aktifken doğrudan araca yazma engellidir. Önce canlı CEM okuma yapın veya yamalı .bin dosyasını dışa aktarın.', 'Direct vehicle writing is blocked in external file mode. Perform a live CEM read first or export the patched .bin.');
     alert(extMsg);
     logTo('codingLog', `❌ ${extMsg}`);
     return;
   }
   if (isReadOnlyActive()) {
-    const lockMsg = 'READ_ONLY_VARIANT_LOCK / READ_ONLY_SESSION_LOCK: Oturum salt-okunur modda kilitli; canlı yazma engellendi.';
+    const lockMsg = L('READ_ONLY_VARIANT_LOCK / READ_ONLY_SESSION_LOCK: Oturum salt-okunur modda kilitli; canlı yazma engellendi.', 'READ_ONLY_VARIANT_LOCK / READ_ONLY_SESSION_LOCK: Session is locked read-only; live writing blocked.');
     alert(lockMsg);
     logTo('codingLog', `❌ ${lockMsg}`);
     return;
   }
   const pin = getCemPin();
   if (!pin) {
-    const pinErr = 'HATA: CEM PIN kodu girilmedi. Güvenlik erişimi (0xBE) olmadan P1 yazımı yapılamaz.';
+    const pinErr = L('HATA: CEM PIN kodu girilmedi. Güvenlik erişimi (0xBE) olmadan P1 yazımı yapılamaz.', 'ERROR: No CEM PIN entered. P1 writing requires Security Access (0xBE).');
     alert(pinErr);
     logTo('codingLog', `❌ ${pinErr}`);
     return;
   }
-  if (!confirm('Motor KAPALI (0 RPM), araç SABİT ve Kontak Konum II açık mı?\nP1 CEM Sektör 0 canlı yazma işlemi başlatılacaktır.')) return;
+  if (!confirm(L('Motor KAPALI (0 RPM), araç SABİT ve Kontak Konum II açık mı?\nP1 CEM Sektör 0 canlı yazma işlemi başlatılacaktır.', 'Is the engine OFF (0 RPM), vehicle stationary, and Ignition Pos II ON?\nP1 CEM Sector 0 live write will begin.'))) return;
   if (!await ensureConnected()) return;
   const vCheck = await checkBatteryVoltageWithPrompt();
   if (!vCheck.ok) return;
@@ -4851,13 +4866,13 @@ async function executeAtomicP1BatchWrite(updates) {
   const allowCriticalHw = $('p1AllowCriticalHw') ? $('p1AllowCriticalHw').checked : false;
   const dryRes = await apiCall('write_p1_carconfig', { dryRun: true, updates, allowCriticalHw });
   if (!dryRes || !dryRes.success) {
-    const err = (dryRes && dryRes.error) ? dryRes.error : 'Ön doğrulama başarısız.';
+    const err = (dryRes && dryRes.error) ? dryRes.error : L('Ön doğrulama başarısız.', 'Pre-write verification failed.');
     alert(err);
     logTo('codingLog', `❌ HATA: ${err}`);
     return;
   }
   if (dryRes.readOnly) {
-    const lockMsg = 'READ_ONLY_VARIANT_LOCK: MY2011-2012 PJB 0x4F (MS-CAN) varyantında canlı yazma güvenlik gereği kilitlidir. Yalnızca salt-okunur okuma ve Dry-Run önizleme desteklenir.';
+    const lockMsg = L('READ_ONLY_VARIANT_LOCK: MY2011-2012 PJB 0x4F (MS-CAN) varyantında canlı yazma güvenlik gereği kilitlidir. Yalnızca salt-okunur okuma ve Dry-Run önizleme desteklenir.', 'READ_ONLY_VARIANT_LOCK: Live writing is safety-locked on MY2011-2012 PJB 0x4F (MS-CAN). Only read-only reading and Dry-Run previews are supported.');
     alert(lockMsg);
     logTo('codingLog', `❌ ${lockMsg}`);
     return;
@@ -4872,12 +4887,12 @@ async function executeAtomicP1BatchWrite(updates) {
     `${diffLines}\n\n` +
     `Yeni Checksum ($C101): ${dryRes.oldChecksumHex} → ${dryRes.newChecksumHex}\n` +
     `Programlanacak Kelime: ${dryRes.nonBlankWordsToProgram}\n\n` +
-    `Yazma öncesi 1 KB Sektör yedeği diske kaydedilip ardından doğrulama yapılacaktır. Devam edilsin mi?`;
+    L('Yazma öncesi 1 KB Sektör yedeği diske kaydedilip ardından doğrulama yapılacaktır. Devam edilsin mi?', 'A 1 KB pre-write sector backup will be saved to disk and verified afterwards. Continue?');
   if (!confirm(confirmMsg)) return;
 
   logTo('codingLog', '=======================================================');
-  logTo('codingLog', `P1 CEM 0x50 Atomik Sektör 0 Yazma Başlıyor (${updates.length} bayt)...`);
-  $('activity').textContent = 'P1 RAM-SBL yükleniyor & Sektör 0 güncelleniyor (~15 sn)...';
+  logTo('codingLog', L(`P1 CEM 0x50 Atomik Sektör 0 Yazma Başlıyor (${updates.length} bayt)...`, `Starting P1 CEM 0x50 Atomic Sector 0 Write (${updates.length} bytes)...`));
+  $('activity').textContent = L('P1 RAM-SBL yükleniyor & Sektör 0 güncelleniyor (~15 sn)...', 'Loading P1 RAM-SBL & updating Sector 0 (~15 s)...');
 
   const res = await callP1WriteWithVoltageRetry({
     pin,
@@ -4887,15 +4902,15 @@ async function executeAtomicP1BatchWrite(updates) {
     dryRun: false
   });
   if (res && res.success) {
-    logTo('codingLog', `✅ BAŞARILI: P1 CarConfig Sektör 0 güncellendi (${res.oldChecksumHex} → ${res.newChecksumHex})!`);
-    if (res.backupPath) logTo('codingLog', `   Önceki Yedek: ${res.backupPath}`);
-    if (res.verifiedPath) logTo('codingLog', `   Doğrulanmış Yedek: ${res.verifiedPath}`);
+    logTo('codingLog', L(`✅ BAŞARILI: P1 CarConfig Sektör 0 güncellendi (${res.oldChecksumHex} → ${res.newChecksumHex})!`, `✅ SUCCESS: P1 CarConfig Sector 0 updated (${res.oldChecksumHex} → ${res.newChecksumHex})!`));
+    if (res.backupPath) logTo('codingLog', `   ${L('Önceki Yedek', 'Previous Backup')}: ${res.backupPath}`);
+    if (res.verifiedPath) logTo('codingLog', `   ${L('Doğrulanmış Yedek', 'Verified Backup')}: ${res.verifiedPath}`);
     if (Array.isArray(res.steps)) res.steps.forEach(s => logTo('codingLog', `   ${s}`));
-    $('activity').textContent = `P1 CEM CarConfig yazıldı ve doğrulandı (${res.newChecksumHex}).`;
+    $('activity').textContent = L(`P1 CEM CarConfig yazıldı ve doğrulandı (${res.newChecksumHex}).`, `P1 CEM CarConfig written and verified (${res.newChecksumHex}).`);
     await loadCodingFromSource(false);
-    alert(res.message || 'P1 CEM CarConfig başarıyla yazıldı ve doğrulandı.');
+    alert(res.message || L('P1 CEM CarConfig başarıyla yazıldı ve doğrulandı.', 'P1 CEM CarConfig written and verified successfully.'));
   } else {
-    const err = (res && res.error) ? res.error : 'P1 Sektör 0 yazma başarısız.';
+    const err = (res && res.error) ? res.error : L('P1 Sektör 0 yazma başarısız.', 'P1 Sector 0 write failed.');
     logTo('codingLog', `❌ P1 YAZMA HATA: ${err}`);
     $('activity').textContent = `❌ ${err}`;
     alert(err);
@@ -4911,7 +4926,7 @@ $('writeCodingBtn').addEventListener('click', async () => {
   const activePlat = getActiveVehiclePlatform();
   if (activePlat === 'P1') {
     if (p1DraftBytes.length !== 142 || p1BaselineBytes.length !== 142) {
-      alert('Önce "Mevcut CEM Yapılandırmasını Oku" veya "Son Yedekten Çevrimdışı Yükle" ile P1 baz yapılandırmasını yükleyin.');
+      alert(L('Önce "Mevcut CEM Yapılandırmasını Oku" veya "Son Yedekten Çevrimdışı Yükle" ile P1 baz yapılandırmasını yükleyin.', 'Load a P1 baseline first via "Read Current CEM Config" or "Load Local Backup (Offline)".'));
       return;
     }
     hiddenFeatures.forEach(hf => {
@@ -4936,7 +4951,7 @@ $('writeCodingBtn').addEventListener('click', async () => {
     return;
   }
   if (!state.liveCodingReadVerified) {
-    alert('P2/P3 canlı yazma öncesinde "Mevcut CEM Yapılandırmasını Oku" ile canlı doğrulama yapılmalıdır.');
+    alert(L('P2/P3 canlı yazma öncesinde "Mevcut CEM Yapılandırmasını Oku" ile canlı doğrulama yapılmalıdır.', 'Perform a live read via "Read Current CEM Config" before P2/P3 live writes.'));
     return;
   }
   if (!await ensureConnected()) return;
@@ -4949,7 +4964,7 @@ $('writeCodingBtn').addEventListener('click', async () => {
   logTo('codingLog', `=======================================================`);
   logTo('codingLog', `=== STARTING CEM CAR CONFIGURATION BATCH WRITE ===`);
   logTo('codingLog', `Target Module: Central Electronic Module (CEM)`);
-  logTo('codingLog', `Security Access: 6-Byte PIN Sağlandı · Battery KL30: ${volt.toFixed(1)}V`);
+  logTo('codingLog', `Security Access: ${L('6-Byte PIN Sağlandı', '6-Byte PIN Provided')} · Battery KL30: ${volt.toFixed(1)}V`);
 
   // Safeguard 2: Automatic Local Emergency Backup before write
   const preBackup = {};
@@ -4989,7 +5004,7 @@ $('writeCodingBtn').addEventListener('click', async () => {
         logTo('codingLog', `[${hf.code}] ${hf.featureEn} -> Set to: ${val} (CRC: ${res.crc16 || 'OK'} · ECU Ack 0x6E)`);
       } else {
         errorCount++;
-        lastError = (res && res.error) ? res.error : 'CEM yazma doğrulanamadı.';
+        lastError = (res && res.error) ? res.error : L('CEM yazma doğrulanamadı.', 'CEM write could not be verified.');
         logTo('codingLog', `[${hf.code}] ERROR: ${lastError}`);
         break;
       }
@@ -5008,11 +5023,11 @@ $('writeCodingBtn').addEventListener('click', async () => {
 
 window.saveFeatureSetting = async function(featureId) {
   if (p1ExternalFile !== null) {
-    alert('Dış dosya modu aktifken doğrudan araca yazma engellidir. Önce canlı CEM okuma yapın.');
+    alert(L('Dış dosya modu aktifken doğrudan araca yazma engellidir. Önce canlı CEM okuma yapın.', 'Direct vehicle writing is blocked in external file mode. Perform a live CEM read first.'));
     return;
   }
   if (isReadOnlyActive()) {
-    alert('Oturum salt-okunur modda kilitli; canlı yazma engellendi.');
+    alert(L('Oturum salt-okunur modda kilitli; canlı yazma engellendi.', 'Session is locked read-only; live writing blocked.'));
     return;
   }
   const sel = $(`opt_${featureId}`);
@@ -5027,7 +5042,7 @@ window.saveFeatureSetting = async function(featureId) {
     logTo('codingLog', `❌ HATA: ${pinErr}`);
     return;
   }
-  if (!confirm(`Motor KAPALI (0 RPM), araç SABİT ve Kontak Konum II açık mı?\n[${featureId}] ayarı canlı CEM'e yazılsın mı?`)) return;
+  if (!confirm(L(`Motor KAPALI (0 RPM), araç SABİT ve Kontak Konum II açık mı?\n[${featureId}] ayarı canlı CEM'e yazılsın mı?`, `Is engine OFF (0 RPM), vehicle stationary, and Ignition Pos II ON?\nWrite [${featureId}] live to CEM?`))) return;
   if (!await ensureConnected()) return;
   const vCheck = await checkBatteryVoltageWithPrompt();
   if (!vCheck.ok) return;
@@ -5038,7 +5053,7 @@ window.saveFeatureSetting = async function(featureId) {
   const plat = getActiveVehiclePlatform();
 
   if (plat === 'P1' && P1_FEATURE_BYTES[featureId] !== undefined) {
-    logTo('codingLog', `[${code}] ${name} (P1 Bayt ${P1_FEATURE_BYTES[featureId]}) atomik yazma başlatılıyor...`);
+    logTo('codingLog', L(`[${code}] ${name} (P1 Bayt ${P1_FEATURE_BYTES[featureId]}) atomik yazma başlatılıyor...`, `[${code}] ${name} (P1 Byte ${P1_FEATURE_BYTES[featureId]}) starting atomic write...`));
   } else {
     logTo('codingLog', `Applying CEM parameter [${code}] ${name} -> Value: ${val}...`);
   }
@@ -5052,13 +5067,13 @@ window.saveFeatureSetting = async function(featureId) {
     allowUnmeasuredVoltage: vCheck.allowUnmeasured
   });
   if (res && !res.success && res.errorCode === 'VOLTAGE_UNMEASURED' && !vCheck.allowUnmeasured) {
-    const okConfirm = confirm('Donanım akü voltajı ölçemedi (0.0V). Harici şarj cihazı (>=12.5V) bağlıysa devam edilsin mi?');
+    const okConfirm = confirm(L('Donanım akü voltajı ölçemedi (0.0V). Harici şarj cihazı (>=12.5V) bağlıysa devam edilsin mi?', 'Hardware could not measure battery voltage (0.0V). Continue only if an external charger (>=12.5V) is connected?'));
     if (okConfirm) {
       res = await apiCall('write_coding', { feature: featureId, value: val, pin, platform: plat, allowUnmeasuredVoltage: true });
     }
   }
   if (res && res.success) {
-    logTo('codingLog', `SUCCESS: [${code}] CEM'e yazıldı (${res.newChecksumHex || res.crc16 || 'OK'})`);
+    logTo('codingLog', L(`SUCCESS: [${code}] CEM'e yazıldı (${res.newChecksumHex || res.crc16 || 'OK'})`, `SUCCESS: [${code}] written to CEM (${res.newChecksumHex || res.crc16 || 'OK'})`));
     if (res.steps) {
       res.steps.forEach(s => logTo('codingLog', `   ${s}`));
     }
@@ -5281,7 +5296,7 @@ function resetJ2534SessionUi() {
 $('cemCrackerRefresh').addEventListener('click', refreshCemCrackerPorts);
 $('cemCrackerStart').addEventListener('click', async () => {
   if (cemCrackerStartBusy || (cemCrackerLastStatus && cemCrackerLastStatus.running)) return;
-  if (!confirm('Motor KAPALI (0 RPM), araç SABİT ve Kontak Konum II açık mı?\nTeensy VC1 PIN kurtarma oturumu başlatılsın mı?')) return;
+  if (!confirm(L('Motor KAPALI (0 RPM), araç SABİT ve Kontak Konum II açık mı?\nTeensy VC1 PIN kurtarma oturumu başlatılsın mı?', 'Is engine OFF (0 RPM), vehicle stationary, and Ignition Pos II ON?\nStart Teensy VC1 PIN recovery session?'))) return;
   const port = $('cemCrackerPort').value;
   if (!port) { alert(t('cemCrackerSelectPort')); return; }
   if (!$('cemCrackerAck').checked) { alert(t('cemCrackerConfirmRequired')); return; }
@@ -5361,7 +5376,7 @@ async function pollLiveOnce() {
       : `● ECM ${modeTag} (${targetEcu} extended DIDs pending)`;
     $('liveStatus').style.color = '#15803d';
   } else if (res && !res.success) {
-    $('liveStatus').textContent = `⚠️ ${res.error || 'Veri alınamıyor'}`;
+    $('liveStatus').textContent = `⚠️ ${res.error || L('Veri alınamıyor', 'No data received')}`;
     $('liveStatus').style.color = '#ef4444';
   }
   if (state.liveOn) {
@@ -5580,7 +5595,7 @@ function updateSblTargetUi() {
   if (writeBtn) {
     writeBtn.disabled = false;
     writeBtn.title = (target === 'ecm_hs')
-      ? 'ECM (EDC16C34) Korumalı OBD Diff-Yazma (0x000000..0x03FFFF BOOT+CBOOT kilitli).'
+      ? L('ECM (EDC16C34) Korumalı OBD Diff-Yazma (0x000000..0x03FFFF BOOT+CBOOT kilitli).', 'ECM (EDC16C34) Guarded OBD Diff-Write (0x000000..0x03FFFF BOOT+CBOOT locked).')
       : '';
   }
   if (sblBuffer) {
@@ -5710,7 +5725,7 @@ window.runSblDiffCompare = async function() {
     sum.hidden = false;
     sum.style.borderColor = '#fca5a5';
     sum.style.background = '#fef2f2';
-    sum.textContent = `❌ ${(res && res.error) ? res.error : 'Karşılaştırma başarısız.'}`;
+    sum.textContent = `❌ ${(res && res.error) ? res.error : L('Karşılaştırma başarısız.', 'Comparison failed.')}`;
     return;
   }
 
@@ -5723,7 +5738,7 @@ window.runSblDiffCompare = async function() {
     sum.style.borderColor = '#86efac';
     sum.style.background = '#f0fdf4';
     head.style.color = '#14532d';
-    head.textContent = `✅ Referans yedekle %100 birebir aynı (0 bayt fark · ${res.baselineRelPath})`;
+    head.textContent = L(`✅ Referans yedekle %100 birebir aynı (0 bayt fark · ${res.baselineRelPath})`, `✅ Identical to reference backup (0 bytes diff · ${res.baselineRelPath})`);
     sum.appendChild(head);
     appendClientSblLog(`[DIFF] ${sblBuffer.name} == ${res.baselineRelPath} (0 fark)`);
     return;
@@ -5733,8 +5748,8 @@ window.runSblDiffCompare = async function() {
   sum.style.background = '#eff6ff';
   head.style.color = '#1e3a8a';
   head.textContent =
-    `🔍 Fark Özeti: ${res.changedBytes} bayt · ${res.changedSectors} sektör (${res.sectorSize} B)` +
-    (res.pblProtectedDiffBytes ? ` · ⚠️ PBL Alanında ${res.pblProtectedDiffBytes} B (yazılmaz/korunur)` : '');
+    `🔍 ${L('Fark Özeti', 'Diff Summary')}: ${res.changedBytes} ${L('bayt', 'bytes')} · ${res.changedSectors} ${L('sektör', 'sectors')} (${res.sectorSize} B)` +
+    (res.pblProtectedDiffBytes ? ` · ⚠️ ${L(`PBL Alanında ${res.pblProtectedDiffBytes} B (yazılmaz/korunur)`, `${res.pblProtectedDiffBytes} B in PBL area (protected/skipped)`)}` : '');
   sum.appendChild(head);
 
   if (res.hasCarConfig || res.hasRomChecksum) {
@@ -5746,7 +5761,7 @@ window.runSblDiffCompare = async function() {
       parts.push(`$C101: ${res.carConfigValid ? '✅' : '⚠️'} ${res.carConfigStoredHex} (hesap: ${res.carConfigCalcHex})`);
     }
     if (res.hasRomChecksum) {
-      parts.push(`$F7FE: ${res.romValid ? '✅' : '⚠️'} ${res.romStoredHex} (hesap: ${res.romCalcHex}${res.romBaselineVerified ? ', BEFORE doğrulamalı' : ''})`);
+      parts.push(`$F7FE: ${res.romValid ? '✅' : '⚠️'} ${res.romStoredHex} (${L('hesap', 'calc')}: ${res.romCalcHex}${res.romBaselineVerified ? L(', BEFORE doğrulamalı', ', BEFORE verified') : ''})`);
     }
     cksDiv.textContent = parts.join('  |  ');
     sum.appendChild(cksDiv);
@@ -5761,7 +5776,7 @@ window.runSblDiffCompare = async function() {
     chip.style.cssText = r.inPblTail
       ? 'height:20px;font-size:10px;padding:0 5px;background:#fee2e2;color:#991b1b;border-color:#fca5a5'
       : 'height:20px;font-size:10px;padding:0 5px;background:#ffffff;color:#0f172a';
-    chip.title = 'Hex görüntüleyicide bu adrese git';
+    chip.title = L('Hex görüntüleyicide bu adrese git', 'Jump to this address in Hex viewer');
     chip.textContent = `${r.inPblTail ? '[PBL] ' : ''}${r.offsetHex} (${r.length}B): ${r.origHex} → ${r.newHex}`;
     chip.addEventListener('click', () => {
       sblHexOffset = Math.max(0, r.offset);
@@ -5772,11 +5787,11 @@ window.runSblDiffCompare = async function() {
   if (res.totalDiffRanges > (res.diffRanges || []).length) {
     const more = document.createElement('span');
     more.style.cssText = 'font-size:10.5px;color:#475569;align-self:center';
-    more.textContent = `+${res.totalDiffRanges - res.diffRanges.length} bölge daha...`;
+    more.textContent = `+${res.totalDiffRanges - res.diffRanges.length} ${L('bölge daha...', 'more range(s)...')}`;
     list.appendChild(more);
   }
   sum.appendChild(list);
-  appendClientSblLog(`[DIFF] ${res.changedBytes} bayt fark (${res.changedSectors} x ${res.sectorSize}B sektör), ref: ${res.baselineRelPath}`);
+  appendClientSblLog(`[DIFF] ${res.changedBytes} ${L('bayt fark', 'bytes diff')} (${res.changedSectors} x ${res.sectorSize}B ${L('sektör', 'sectors')}), ref: ${res.baselineRelPath}`);
 };
 
 window.fixSblBufferChecksums = async function(silentPrompt = false) {
@@ -5796,7 +5811,7 @@ window.fixSblBufferChecksums = async function(silentPrompt = false) {
     dataBase64: sblBuffer.b64
   });
   if (!res || !res.success) {
-    const err = (res && res.error) ? res.error : 'Checksum hesaplama başarısız.';
+    const err = (res && res.error) ? res.error : L('Checksum hesaplama başarısız.', 'Checksum calculation failed.');
     appendClientSblLog(`❌ ${err}`);
     if (!silentPrompt) alert(err);
     return null;
@@ -5807,8 +5822,8 @@ window.fixSblBufferChecksums = async function(silentPrompt = false) {
     return res;
   }
   if (res.changed && res.dataBase64) {
-    if (!silentPrompt && !confirm(`Tampondaki imajın checksum alanları değiştirilecektir:\n\n• ${(res.actions || []).join('\n• ')}\n\nOnaylıyor musunuz?`)) {
-      appendClientSblLog('ℹ️ Checksum düzeltmesi kullanıcı tarafından iptal edildi.');
+    if (!silentPrompt && !confirm(L(`Tampondaki imajın checksum alanları değiştirilecektir:\n\n• ${(res.actions || []).join('\n• ')}\n\nOnaylıyor musunuz?`, `Checksum fields in the buffered image will be updated:\n\n• ${(res.actions || []).join('\n• ')}\n\nProceed?`))) {
+      appendClientSblLog(L('ℹ️ Checksum düzeltmesi kullanıcı tarafından iptal edildi.', 'ℹ️ Checksum fix cancelled by user.'));
       return res;
     }
     const fixedBytes = base64ToUint8Array(res.dataBase64);
@@ -5842,7 +5857,7 @@ async function runSblDryRunPreview() {
     badge.style.color = '#334155';
     badge.style.borderColor = '#cbd5e1';
     badge.textContent = (lang === 'tr')
-      ? 'Dry-Run: Okuma veya dosya yükleme bekleniyor...'
+      ? 'Dry-Run: Waiting for ECU read or external file...'
       : 'Dry-Run: Waiting for ECU read or external file...';
     if (fixBtn) { fixBtn.hidden = true; fixBtn.disabled = true; fixBtn.style.cssText = ''; }
     return;
@@ -5884,7 +5899,7 @@ async function runSblDryRunPreview() {
     if (res.carConfigCksHex) extras.push(`$C101=${res.carConfigCksHex}`);
     if (res.romCksHex) extras.push(`$F7FE=${res.romCksHex}`);
     if (res.dimHwTag) extras.push(`DIM_07E0=${res.dimHwTag}`);
-    if (res.pblProtectedBytes) extras.push(`Son ${res.pblProtectedBytes} B PBL Korumalı`);
+    if (res.pblProtectedBytes) extras.push(L(`Son ${res.pblProtectedBytes} B PBL Korumalı`, `Last ${res.pblProtectedBytes} B PBL Protected`));
     badge.textContent = `✅ YAZMAYA UYGUN (${extras.join(' · ')})`;
   } else if (res && res.errorCode === 'READ_ONLY_ECU') {
     badge.style.background = '#e0f2fe';
@@ -5978,7 +5993,7 @@ function clearSblBuffer() {
 async function fetchSblBackupContent(relPath) {
   const res = await apiCall('sbl_file_content', { relPath });
   if (!res || !res.success || !res.dataBase64) {
-    const err = (res && res.error) ? res.error : 'Yedek dosyası sunucudan okunamadı.';
+    const err = (res && res.error) ? res.error : L('Yedek dosyası sunucudan okunamadı.', 'Could not read backup file from server.');
     alert(err);
     return null;
   }
@@ -5998,14 +6013,14 @@ window.refreshSblBackups = async function() {
   if (!res || !res.success || !Array.isArray(res.files)) {
     sblBackupsCache = [];
     populateSblDiffBaseSelect();
-    tbody.innerHTML = '<tr><td colspan="4" style="text-align:center;color:#b91c1c;padding:8px">Yedek listesi alınamadı.</td></tr>';
+    tbody.innerHTML = `<tr><td colspan="4" style="text-align:center;color:#b91c1c;padding:8px">${L('Yedek listesi alınamadı.', 'Failed to load backup list.')}</td></tr>`;
     return;
   }
   sblBackupsCache = res.files;
   populateSblDiffBaseSelect();
   if (cnt) cnt.textContent = `(${res.files.length})`;
   if (res.files.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="4" style="text-align:center;color:#64748b;padding:8px">Henüz .bin yedeği yok.</td></tr>';
+    tbody.innerHTML = `<tr><td colspan="4" style="text-align:center;color:#64748b;padding:8px">${L('Henüz .bin yedeği yok.', 'No .bin backups yet.')}</td></tr>`;
     return;
   }
   tbody.innerHTML = '';
@@ -6035,8 +6050,8 @@ window.refreshSblBackups = async function() {
     const bLoad = document.createElement('button');
     bLoad.style.cssText = 'height:20px;font-size:10px;padding:0 5px;margin-right:3px';
     bLoad.className = 'primary';
-    bLoad.textContent = 'Yükle';
-    bLoad.title = 'Yazma & Hex Tamponuna Yükle';
+    bLoad.textContent = L('Yükle', 'Load');
+    bLoad.title = L('Yazma & Hex Tamponuna Yükle', 'Load into Write & Hex Buffer');
     bLoad.addEventListener('click', async () => {
       const loaded = await fetchSblBackupContent(f.relPath);
       if (loaded) {
@@ -6054,14 +6069,14 @@ window.refreshSblBackups = async function() {
           updateSblTargetUi();
         }
         await setSblBuffer(loaded.bytes, loaded.name, loaded.sha256, 'Yerel Yedek', true);
-        appendClientSblLog(`Yerel yedek tampona yüklendi: ${loaded.relPath} (${loaded.bytes.length} B)`);
+        appendClientSblLog(L(`Yerel yedek tampona yüklendi: ${loaded.relPath} (${loaded.bytes.length} B)`, `Local backup loaded into buffer: ${loaded.relPath} (${loaded.bytes.length} B)`));
       }
     });
 
     const bDl = document.createElement('button');
     bDl.style.cssText = 'height:20px;font-size:10px;padding:0 5px';
-    bDl.textContent = 'İndir';
-    bDl.title = 'Bilgisayara İndir (.bin)';
+    bDl.textContent = L('İndir', 'Download');
+    bDl.title = L('Bilgisayara İndir (.bin)', 'Download to PC (.bin)');
     bDl.addEventListener('click', async () => {
       const loaded = await fetchSblBackupContent(f.relPath);
       if (loaded) downloadUint8Array(loaded.bytes, loaded.name);
@@ -6231,12 +6246,12 @@ if ($('sblClearBufferBtn')) $('sblClearBufferBtn').addEventListener('click', cle
 async function handleExternalSblFile(file) {
   if (!file) return;
   if (file.size <= 0 || file.size > 8388608) {
-    alert('Geçersiz dosya boyutu (ham .bin/.fls için maks 4 MB, .hex/.s19 için maks 8 MB desteklenir).');
+    alert(L('Geçersiz dosya boyutu (ham .bin/.fls için maks 4 MB, .hex/.s19 için maks 8 MB desteklenir).', 'Invalid file size (max 4 MB for raw .bin/.fls, 8 MB for .hex/.s19).'));
     return;
   }
   readExternalFileBytes(file, async rawBytes => {
     const prefTarget = $('sblTargetSelect') ? $('sblTargetSelect').value : 'dim';
-    appendClientSblLog(`Dış dosya içe aktarılıyor: ${file.name} (${rawBytes.length} B)...`);
+    appendClientSblLog(L(`Dış dosya içe aktarılıyor: ${file.name} (${rawBytes.length} B)...`, `Importing external file: ${file.name} (${rawBytes.length} B)...`));
     const res = await apiCall('sbl_import_file', {
       target: 'auto',
       preferredTarget: prefTarget,
@@ -6248,7 +6263,7 @@ async function handleExternalSblFile(file) {
     if (!res || !res.success) {
       if (res && res.isPartialP1CarConfig) {
         appendClientSblLog(`⚠️ ${res.error}`);
-        if (confirm(`${res.error}\n\nŞimdi 5. Sekmede açılsın mı?`)) {
+        if (confirm(L(`${res.error}\n\nŞimdi 5. Sekmede açılsın mı?`, `${res.error}\n\nOpen in Tab 5 now?`))) {
           const tab5Btn = document.querySelector('.tabs button[data-tab="coding"]');
           if (tab5Btn) tab5Btn.click();
           if (typeof window.loadExternalCemBytes === 'function') {
@@ -6257,7 +6272,7 @@ async function handleExternalSblFile(file) {
         }
         return;
       }
-      const err = (res && res.error) ? res.error : 'Dış dosya çözümlenemedi veya biçimi bozuk.';
+      const err = (res && res.error) ? res.error : L('Dış dosya çözümlenemedi veya biçimi bozuk.', 'Could not parse external file or format is invalid.');
       appendClientSblLog(`❌ ${err}`);
       alert(err);
       return;
@@ -6273,7 +6288,7 @@ async function handleExternalSblFile(file) {
 
     const normBytes = res.dataBase64 ? base64ToUint8Array(res.dataBase64) : rawBytes;
     const normName = res.normalizedName || file.name;
-    const srcLbl = (res.format === 'RAW_BIN') ? 'Bilgisayardan Yüklendi' : 'Dönüştürüldü';
+    const srcLbl = (res.format === 'RAW_BIN') ? L('Bilgisayardan Yüklendi', 'Loaded from PC') : L('Dönüştürüldü', 'Converted');
     await setSblBuffer(normBytes, normName, res.sha256 || '--', srcLbl, false, {
       origName: file.name,
       format: res.format,
@@ -6281,7 +6296,7 @@ async function handleExternalSblFile(file) {
       hasP1CarConfig: !!res.hasP1CarConfig
     });
     appendClientSblLog(
-      `✅ Dış dosya hazır: ${normName} | Format: ${res.format} (${res.addressing}) · Hedef: ${(res.target || '').toUpperCase()} · ` +
+      `✅ ${L('Dış dosya hazır', 'External file ready')}: ${normName} | Format: ${res.format} (${res.addressing}) · ${L('Hedef', 'Target')}: ${(res.target || '').toUpperCase()} · ` +
       `Bellek: ${(res.memKind || '').toUpperCase()} (${res.chip || '--'}, ${res.mappedBytes}/${normBytes.length} B)`
     );
   });
@@ -6345,9 +6360,9 @@ if ($('sblSaveToBackupsBtn')) {
     if (res && res.success && res.savedRelPath) {
       appendClientSblLog(`💾 Yedeklere kaydedildi: backups/${res.savedRelPath}`);
       if (typeof window.refreshSblBackups === 'function') await window.refreshSblBackups();
-      alert(`Normalize edilmiş .bin yedeği kaydedildi:\nbackups/${res.savedRelPath}`);
+      alert(L(`Normalize edilmiş .bin yedeği kaydedildi:\nbackups/${res.savedRelPath}`, `Saved normalized .bin backup:\nbackups/${res.savedRelPath}`));
     } else {
-      const err = (res && res.error) ? res.error : 'Yedeklere kaydetme başarısız.';
+      const err = (res && res.error) ? res.error : L('Yedeklere kaydetme başarısız.', 'Failed to save to backups.');
       appendClientSblLog(`❌ ${err}`);
       alert(err);
     }
@@ -6381,7 +6396,7 @@ if ($('sblHexJumpBtn')) $('sblHexJumpBtn').addEventListener('click', () => {
     ? parseInt(raw, 16)
     : parseInt(raw, 0);
   if (Number.isNaN(val) || val < 0) {
-    alert('Geçersiz adres (örnek: 0x07E0 veya 0x03C100).');
+    alert(L('Geçersiz adres (örnek: 0x07E0 veya 0x03C100).', 'Invalid address (e.g. 0x07E0 or 0x03C100).'));
     return;
   }
   sblHexOffset = Math.min(Math.max(0, val), Math.max(0, sblBuffer.bytes.length - 1));
@@ -6398,13 +6413,13 @@ if ($('sblProbeBtn')) $('sblProbeBtn').addEventListener('click', async () => {
   const target = $('sblTargetSelect').value;
   const pin = window.getCemPin();
   if (target === 'cem_hs' && !pin) {
-    alert('CEM (0x50 · HS-CAN) için 6-byte HEX PIN gereklidir.');
+    alert(L('CEM (0x50 · HS-CAN) için 6-byte HEX PIN gereklidir.', '6-byte HEX PIN is required for CEM (0x50 · HS-CAN).'));
     return;
   }
-  if (!confirm(`Motor KAPALI (0 RPM), araç SABİT ve Kontak Konum II açık mı?\n${target.toUpperCase()} RAM-SBL canlılık testi başlatılsın mı?`)) return;
-  const res = await launchSblJob('sbl_probe', { target, pin }, 'RAM-SBL canlılık testi çalışıyor...');
+  if (!confirm(L(`Motor KAPALI (0 RPM), araç SABİT ve Kontak Konum II açık mı?\n${target.toUpperCase()} RAM-SBL canlılık testi başlatılsın mı?`, `Is engine OFF (0 RPM), vehicle stationary, and Ignition Pos II ON?\nStart ${target.toUpperCase()} RAM-SBL probe test?`))) return;
+  const res = await launchSblJob('sbl_probe', { target, pin }, L('RAM-SBL canlılık testi çalışıyor...', 'Running RAM-SBL probe test...'));
   if (res && !res.started) {
-    const err = res.error || 'Probe başlatılamadı.';
+    const err = res.error || L('Probe başlatılamadı.', 'Failed to start probe.');
     appendClientSblLog(`❌ ${err}`);
     alert(err);
   }
@@ -6415,13 +6430,13 @@ if ($('sblReadBtn')) $('sblReadBtn').addEventListener('click', async () => {
   const memKind = $('sblMemSelect').value;
   const pin = window.getCemPin();
   if (target === 'cem_hs' && !pin) {
-    alert('CEM (0x50 · HS-CAN) okumak için 6-byte HEX PIN gereklidir.');
+    alert(L('CEM (0x50 · HS-CAN) okumak için 6-byte HEX PIN gereklidir.', '6-byte HEX PIN is required to read CEM (0x50 · HS-CAN).'));
     return;
   }
-  if (!confirm(`Motor KAPALI (0 RPM), araç SABİT ve Kontak Konum II açık mı?\n${target.toUpperCase()} ${memKind.toUpperCase()} okuma başlatılsın mı?`)) return;
+  if (!confirm(L(`Motor KAPALI (0 RPM), araç SABİT ve Kontak Konum II açık mı?\n${target.toUpperCase()} ${memKind.toUpperCase()} okuma başlatılsın mı?`, `Is engine OFF (0 RPM), vehicle stationary, and Ignition Pos II ON?\nStart ${target.toUpperCase()} ${memKind.toUpperCase()} read?`))) return;
   const res = await launchSblJob('sbl_read', { target, memKind, pin }, `${target.toUpperCase()} ${memKind.toUpperCase()} okunuyor...`);
   if (res && !res.started) {
-    const err = res.error || 'Okuma başlatılamadı.';
+    const err = res.error || L('Okuma başlatılamadı.', 'Failed to start read.');
     appendClientSblLog(`❌ ${err}`);
     alert(err);
   }
@@ -6477,15 +6492,15 @@ if ($('sblWriteBtn')) $('sblWriteBtn').addEventListener('click', async () => {
 
   const confirmMsg = isTr
     ? (
-      `RAM-SBL ECU Bellek Yazma Onayı:\n\n` +
+      L(`RAM-SBL ECU Bellek Yazma Onayı:\n\n`, `RAM-SBL ECU Memory Write Confirmation:\n\n`) +
       `• Hedef ECU: ${target.toUpperCase()}\n` +
-      `• Bellek Türü: ${memKind.toUpperCase()}\n` +
+      `• ${L('Bellek Türü', 'Memory Type')}: ${memKind.toUpperCase()}\n` +
       `• Dosya: ${sblBuffer.name} (${sblBuffer.bytes.length} bayt)\n` +
       `• SHA-256: ${dryRes.sha256}\n` +
       `• Uyumlu MCU: ${dryRes.matchedChips || '--'}\n` +
       (dryRes.carConfigCksHex ? `• P1 CarConfig ($C101): ${dryRes.carConfigCksHex}\n` : '') +
       (dryRes.romCksHex ? `• CEM Ana ROM ($F7FE): ${dryRes.romCksHex}\n` : '') +
-      (memKind === 'flash' ? `• Koruma: PBL/BOOT korumalı, FSEC=${dryRes.fsecHex || '--'}\n` : '') +
+      (memKind === 'flash' ? `• ${L('Koruma', 'Protection')}: ${L('PBL/BOOT korumalı', 'PBL/BOOT protected')}, FSEC=${dryRes.fsecHex || '--'}\n` : '') +
       `\nÖnemli Kurallar:\n` +
       `1) Motor KAPALI (0 RPM), Kontak Konum II olmalıdır.\n` +
       `2) Yazmadan önce mevcut ECU *_BEFORE.bin olarak yedeklenir ve yalnızca değişen sektörler yazılır.\n` +
