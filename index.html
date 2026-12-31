@@ -287,9 +287,11 @@ tr:hover td{background:#e0f2fe}
           <div class="toolbar-group">
             <input id="vinInput" class="mono" maxlength="17" placeholder="YV1..." style="flex:1;min-width:185px;text-transform:uppercase">
             <button id="vinReadBtn" data-i="vinReadBtn">Read VIN</button>
+            <button id="vinDecodeBtn" data-i="vinDecodeBtn">Decode</button>
             <button id="vinWriteBtn" class="primary" data-i="vinWriteBtn">Write VIN</button>
             <button id="autoDetectBtn" class="primary" style="background:#0284c7;border-color:#0284c7" title="Otomatik Araç, Motor ve Donanım Tespiti"><span class="badge blue" style="background:#0369a1;color:#fff">⚡</span> <span data-i="autoDetectBtn">Auto-Detect Car</span></button>
           </div>
+          <div id="vinDecodedBadge" class="mono" style="display:none;margin-top:6px;padding:4px 8px;border-radius:3px;background:#0f2e46;color:#7dd3fc;border:1px solid #0284c7;font-size:11px;font-weight:600"></div>
         </div>
       </div>
       <div class="split">
@@ -914,6 +916,7 @@ const dictionary = {
     'imaWriteBtn': 'IMA Kodlarını Yaz',
     'vinBarTitle': 'Araç Şasi No (VIN 17-Hane):',
     'vinReadBtn': 'VIN Oku',
+    'vinDecodeBtn': 'Çözümle',
     'vinWriteBtn': 'VIN Yaz',
     'autoDetectBtn': '⚡ Otomatik Donanım Algıla',
     'serviceTableTitle': 'Volvo Temel Servis & Kalibrasyon Fonksiyonları',
@@ -1107,6 +1110,7 @@ const dictionary = {
     'imaWriteBtn': 'Write IMA',
     'vinBarTitle': 'Vehicle VIN (17-Ch):',
     'vinReadBtn': 'Read VIN',
+    'vinDecodeBtn': 'Decode',
     'vinWriteBtn': 'Write VIN',
     'autoDetectBtn': '⚡ Auto-Detect Car',
     'serviceTableTitle': 'Volvo Essential Service & Calibration Functions',
@@ -4249,6 +4253,7 @@ async function autoDetectVehicle(notify = true) {
     state.vin = res.vin;
     state.model = res.model || '';
     updateCfeVehicleBanner();
+    decodeVinUi(res.vin);
     
     // Auto-select platform tabs if present
     if (res.platform && typeof filterPlatform === 'function') {
@@ -4289,6 +4294,32 @@ async function autoDetectVehicle(notify = true) {
 $('autoDetectBtn').addEventListener('click', () => autoDetectVehicle(true));
 if ($('detect')) $('detect').addEventListener('click', () => autoDetectVehicle(true));
 
+async function decodeVinUi(vinOverride) {
+  const vin = (vinOverride || $('vinInput')?.value || '').trim().toUpperCase();
+  const badge = $('vinDecodedBadge');
+  if (!badge) return;
+  if (!/^[A-HJ-NPR-Z0-9]{17}$/.test(vin)) {
+    badge.style.display = 'none';
+    return;
+  }
+  const res = await apiCall('decode_vin', { vin });
+  if (res && res.valid && res.matched) {
+    badge.style.display = 'block';
+    badge.textContent = `🚗 ${res.summary || `${res.model} · ${res.modelYear}`}${res.bodyStyle ? ` · ${res.bodyStyle}` : ''}${res.chassisNo ? ` · #${res.chassisNo}` : ''}`;
+    const profSel = $('serviceProfile');
+    if (profSel && res.model) {
+      const mUpper = res.model.toUpperCase();
+      const opt = Array.from(profSel.options).find(o => o.textContent.toUpperCase().includes(mUpper));
+      if (opt) profSel.value = opt.value;
+    }
+  } else if (res && res.valid) {
+    badge.style.display = 'block';
+    badge.textContent = `🚗 ${res.vin} (${lang === 'tr' ? 'Model eşleşmesi bulunamadı' : 'No model match found'})`;
+  } else {
+    badge.style.display = 'none';
+  }
+}
+
 // VIN Read & Write
 $('vinReadBtn').addEventListener('click', async () => {
   if (!await ensureConnected()) return;
@@ -4298,6 +4329,7 @@ $('vinReadBtn').addEventListener('click', async () => {
   const res = await apiCall('read_vin');
   if (res && res.vin && res.vin.length === 17) {
     $('vinInput').value = res.vin;
+    decodeVinUi(res.vin);
     logTo('serviceLog', `✅ VIN Readout: ${res.vin}`);
     $('activity').textContent = `VIN: ${res.vin}`;
     alert(`Okunan Araç Şasi No (VIN):\n${res.vin}`);
@@ -6522,6 +6554,10 @@ $('serviceReference').addEventListener('toggle', () => {
   if ($('serviceReference').open && !serviceLoaded) loadServiceReference();
 });
 loadServiceReference();
+if ($('vinDecodeBtn')) $('vinDecodeBtn').addEventListener('click', () => decodeVinUi());
+if ($('vinInput')) $('vinInput').addEventListener('input', () => {
+  if ($('vinInput').value.trim().length === 17) decodeVinUi();
+});
 $('profileSelect').addEventListener('change', () => {
   renderHiddenFeatures();
   renderModulesTable();

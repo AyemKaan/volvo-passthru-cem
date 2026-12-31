@@ -39,6 +39,7 @@
 
 #include "volvo_dtc_full.generated.h"
 #include "volvo_service_reference.generated.h"
+#include "volvo_vin_decoder.generated.h"
 #include "volvo_sbl_embedded.generated.h"
 
 #pragma comment(lib, "ws2_32.lib")
@@ -5142,6 +5143,160 @@ static ResolvedDtcReference ResolveDtcReference(const std::string& rawCode, cons
         return result;
     }
     return result;
+}
+
+// ============================================================================
+// Offline Volvo ISO 3779 VIN Decoder (1999-2015) — Read-only, zero CAN traffic
+// ============================================================================
+static const char* LookupVinName(const VolvoVinLookup* table, size_t count, int id) {
+    if (id <= 0 || !table) return "";
+    size_t lo = 0, hi = count;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (table[mid].id < id) lo = mid + 1;
+        else hi = mid;
+    }
+    if (lo < count && table[lo].id == id) return table[lo].name;
+    for (size_t i = 0; i < count; i++) {
+        if (table[i].id == id) return table[i].name;
+    }
+    return "";
+}
+
+struct DecodedVinInfo {
+    bool valid = false;
+    bool matched = false;
+    std::string vin;
+    std::string wmi;
+    std::string model;
+    std::string modelYear;
+    std::string bodyStyle;
+    std::string chassisNo;
+    std::vector<std::string> engines;
+    std::vector<std::string> transmissions;
+    std::string summary;
+};
+
+static DecodedVinInfo DecodeVolvoVin(const std::string& rawVin) {
+    DecodedVinInfo info;
+    std::string vin;
+    vin.reserve(rawVin.size());
+    for (char c : rawVin) {
+        unsigned char uc = (unsigned char)c;
+        if (!std::isspace(uc) && c != '-') vin.push_back((char)std::toupper(uc));
+    }
+    info.vin = vin;
+    if (vin.size() != 17) return info;
+    for (char c : vin) {
+        if (!std::isalnum((unsigned char)c) || c == 'I' || c == 'O' || c == 'Q') return info;
+    }
+    info.valid = true;
+    info.wmi = vin.substr(0, 3);
+    std::string serial = vin.substr(11, 6);
+    int chassis = -1;
+    bool allDigits = true;
+    for (char c : serial) { if (!std::isdigit((unsigned char)c)) { allDigits = false; break; } }
+    if (allDigits) {
+        chassis = std::atoi(serial.c_str());
+        info.chassisNo = serial;
+    }
+
+    int bestModelId = 0, bestYearId = 0, bestBodyId = 0;
+    for (size_t i = 0; i < VOLVO_VIN_MODEL_RULE_COUNT; i++) {
+        const VolvoVinModelRule& r = VOLVO_VIN_MODEL_RULES[i];
+        if (r.vinStartPos < 1 || r.vinEndPos < r.vinStartPos || r.vinEndPos > 17) continue;
+        size_t len = (size_t)(r.vinEndPos - r.vinStartPos + 1);
+        if (vin.compare((size_t)(r.vinStartPos - 1), len, r.vinCompare) != 0) continue;
+        if (r.yearCodePos >= 1 && r.yearCodePos <= 17 && r.yearCode != '\0') {
+            if (vin[(size_t)(r.yearCodePos - 1)] != r.yearCode) continue;
+        }
+        if (chassis >= 0 && r.chassisTo > 0 && (chassis < r.chassisFrom || chassis > r.chassisTo)) continue;
+        bestModelId = r.modelId;
+        bestYearId = r.yearId;
+        bestBodyId = r.bodyStyleId;
+        break;
+    }
+
+    if (bestModelId > 0) {
+        info.matched = true;
+        info.model = LookupVinName(VOLVO_VIN_MODELS, VOLVO_VIN_MODELS_COUNT, bestModelId);
+        info.modelYear = LookupVinName(VOLVO_VIN_YEARS, VOLVO_VIN_YEARS_COUNT, bestYearId);
+        info.bodyStyle = LookupVinName(VOLVO_VIN_BODYSTYLES, VOLVO_VIN_BODYSTYLES_COUNT, bestBodyId);
+
+        auto addUnique = [](std::vector<std::string>& vec, const char* name) {
+            if (!name || !name[0]) return;
+            std::string s = name;
+            if (std::find(vec.begin(), vec.end(), s) == vec.end()) vec.push_back(s);
+        };
+
+        for (size_t i = 0; i < VOLVO_VIN_VARIANT_RULE_COUNT; i++) {
+            const VolvoVinVariantRule& r = VOLVO_VIN_VARIANT_RULES[i];
+            if (r.modelId != bestModelId || r.yearId != bestYearId) continue;
+            if (r.vinStartPos < 1 || r.vinEndPos < r.vinStartPos || r.vinEndPos > 17) continue;
+            size_t len = (size_t)(r.vinEndPos - r.vinStartPos + 1);
+            if (vin.compare((size_t)(r.vinStartPos - 1), len, r.vinCompare) != 0) continue;
+            if (r.engineId > 0) addUnique(info.engines, LookupVinName(VOLVO_VIN_ENGINES, VOLVO_VIN_ENGINES_COUNT, r.engineId));
+            if (r.transmissionId > 0) addUnique(info.transmissions, LookupVinName(VOLVO_VIN_TRANSMISSIONS, VOLVO_VIN_TRANSMISSIONS_COUNT, r.transmissionId));
+        }
+
+        if (info.engines.empty()) {
+            std::string pos67 = vin.substr(5, 2);
+            for (size_t i = 0; i < VOLVO_VIN_VARIANT_CODE_COUNT; i++) {
+                const VolvoVinVariantCode& vc = VOLVO_VIN_VARIANT_CODES[i];
+                if (pos67 == vc.code) {
+                    if (vc.engineId > 0) addUnique(info.engines, LookupVinName(VOLVO_VIN_ENGINES, VOLVO_VIN_ENGINES_COUNT, vc.engineId));
+                    if (vc.transmissionId > 0) addUnique(info.transmissions, LookupVinName(VOLVO_VIN_TRANSMISSIONS, VOLVO_VIN_TRANSMISSIONS_COUNT, vc.transmissionId));
+                }
+            }
+        }
+
+        std::ostringstream sum;
+        sum << info.model;
+        if (!info.modelYear.empty()) sum << " · " << info.modelYear;
+        if (!info.engines.empty()) {
+            sum << " · " << info.engines[0];
+            if (info.engines.size() > 1) sum << "/" << info.engines[1];
+        }
+        if (!info.transmissions.empty()) {
+            sum << " · " << info.transmissions[0];
+            for (size_t t = 1; t < info.transmissions.size() && t < 3; t++) sum << "/" << info.transmissions[t];
+        }
+        info.summary = sum.str();
+    }
+    return info;
+}
+
+static std::string BuildVinDecodeResponse(const std::string& body) {
+    DecodedVinInfo info = DecodeVolvoVin(GetJsonString(body, "vin"));
+    std::ostringstream ss;
+    ss << "{\"success\":" << (info.valid ? "true" : "false")
+       << ",\"valid\":" << (info.valid ? "true" : "false")
+       << ",\"matched\":" << (info.matched ? "true" : "false")
+       << ",\"vin\":\"" << EscapeJson(info.vin) << "\""
+       << ",\"wmi\":\"" << EscapeJson(info.wmi) << "\""
+       << ",\"model\":\"" << EscapeJson(info.model) << "\""
+       << ",\"modelYear\":\"" << EscapeJson(info.modelYear) << "\""
+       << ",\"bodyStyle\":\"" << EscapeJson(info.bodyStyle) << "\""
+       << ",\"chassisNo\":\"" << EscapeJson(info.chassisNo) << "\""
+       << ",\"engine\":\"" << EscapeJson(info.engines.empty() ? "" : info.engines[0]) << "\""
+       << ",\"transmission\":\"" << EscapeJson(info.transmissions.empty() ? "" : info.transmissions[0]) << "\""
+       << ",\"summary\":\"" << EscapeJson(info.summary) << "\""
+       << ",\"engines\":[";
+    for (size_t i = 0; i < info.engines.size(); i++) {
+        if (i) ss << ",";
+        ss << "\"" << EscapeJson(info.engines[i]) << "\"";
+    }
+    ss << "],\"transmissions\":[";
+    for (size_t i = 0; i < info.transmissions.size(); i++) {
+        if (i) ss << ",";
+        ss << "\"" << EscapeJson(info.transmissions[i]) << "\"";
+    }
+    ss << "]";
+    if (!info.valid) {
+        ss << ",\"error\":\"VIN must be exactly 17 valid ISO 3779 characters (excluding I, O, Q).\"";
+    }
+    ss << "}";
+    return ss.str();
 }
 
 static std::string BuildDtcReferenceJson(const ResolvedDtcReference& reference) {
@@ -10466,6 +10621,16 @@ static int RunOfflineSelfTests() {
             "Service reference filters return EGR calibration with both source languages");
     }
 
+    // Offline ISO 3779 Volvo VIN decoder
+    {
+        DecodedVinInfo v = DecodeVolvoVin("YV1MW765282400001");
+        bool vinOk = v.valid && v.matched &&
+                     v.model.find("V50") != std::string::npos &&
+                     v.modelYear.find("2008") != std::string::npos &&
+                     !v.engines.empty() && v.engines[0].find("D4164T") != std::string::npos;
+        chk(vinOk, "Offline ISO 3779 VIN decoder resolves synthetic 2008 V50 D4164T");
+    }
+
     std::cout << (failures == 0 ? "ALL_SELFTESTS_PASSED\n" : "SELFTEST_FAILURES_DETECTED\n");
     return (failures == 0) ? 0 : 1;
 }
@@ -10479,7 +10644,8 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
                                     endpoint == "/api/set_readonly" ||
                                     endpoint == "/api/disconnect" ||
                                     endpoint == "/api/list_devices" ||
-                                    endpoint == "/api/lookup_dtc" || endpoint == "/api/service_reference");
+                                    endpoint == "/api/lookup_dtc" || endpoint == "/api/service_reference" ||
+                                    endpoint == "/api/decode_vin");
     if (g_cemCrackerBusy.load() && !cemCrackerCanBypassBusy) {
         SendHttpResponse(sock, "application/json",
             "{\"success\":false,\"errorCode\":\"CEM_CRACKER_BUSY\",\"error\":\"Teensy CEM PIN kurtarma işlemi CAN veri yolunu kullanıyor. Diğer araç işlemleri kilitli.\"}");
@@ -10487,7 +10653,8 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
     }
 
     bool sblCanBypassBusy = (endpoint == "/api/list_devices" || endpoint == "/api/lookup_dtc" ||
-                             endpoint == "/api/service_reference" || endpoint == "/api/set_readonly" ||
+                             endpoint == "/api/service_reference" || endpoint == "/api/decode_vin" ||
+                             endpoint == "/api/set_readonly" ||
                              endpoint == "/api/disconnect" ||
                              endpoint == "/api/cem_cracker_ports" || endpoint == "/api/cem_cracker_status" ||
                              endpoint == "/api/cem_cracker_stop" ||
@@ -10534,6 +10701,9 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
 
     if (endpoint == "/api/service_reference") {
         jsonResp = BuildServiceReferenceResponse(body);
+    }
+    else if (endpoint == "/api/decode_vin") {
+        jsonResp = BuildVinDecodeResponse(body);
     }
     else if (endpoint == "/api/set_readonly") {
         bool enableRo = GetJsonBool(body, "readOnly", true);
