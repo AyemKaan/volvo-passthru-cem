@@ -1,0 +1,48 @@
+name: Vehicle / J2534 Compatibility Report
+description: Share read-only compatibility test results for a Volvo model, ECU variant, or J2534 adapter.
+title: "[Compat]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please share **sanitized read-only** findings only — never post real `VIN`s, `CEM PIN`s, or full ECU dumps.
+  - type: input
+    id: vehicle
+    attributes:
+      label: Vehicle (Model / Year / Engine / Transmission)
+      placeholder: "e.g. Volvo V50 D3 MY2012 (D5204T5, M66)"
+    validations:
+      required: true
+  - type: input
+    id: adapter
+    attributes:
+      label: J2534 Adapter & Driver DLL
+      placeholder: "e.g. MongoosePro JLR (monpj432.dll)"
+    validations:
+      required: true
+  - type: input
+    id: ecu
+    attributes:
+      label: Target ECU / Bus / Address
+      placeholder: "e.g. PJB 0x4F on MS-CAN 125 kbps"
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Test Mode
+      options:
+        - "Read-Only Identification (F0/F5)"
+        - "Read-Only CarConfig (D2 B9 FC)"
+        - "Full Module Scan & DTC Read"
+        - "Live Telemetry (OBD-II / UDS / D2)"
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Sanitized Findings & Notes
+      description: Part numbers (HW/SW), length, checksum validation, timeouts, or differences observed.
+    validations:
+      required: true

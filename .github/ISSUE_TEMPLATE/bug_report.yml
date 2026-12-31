@@ -1,0 +1,51 @@
+name: Bug Report
+description: Report a crash, J2534 connection problem, or UI bug.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Privacy reminder:** Remove any real `VIN`, `CEM PIN`, or personal paths before pasting logs.
+  - type: input
+    id: version
+    attributes:
+      label: App Version
+      placeholder: "e.g. v2.30.03"
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Windows Version & Architecture
+      placeholder: "e.g. Windows 11 Pro 64-bit"
+    validations:
+      required: true
+  - type: input
+    id: adapter
+    attributes:
+      label: J2534 Interface & Driver
+      placeholder: "e.g. Teensy 4.0 Dual-CAN / MongoosePro JLR / DiCE"
+    validations:
+      required: true
+  - type: input
+    id: vehicle
+    attributes:
+      label: Vehicle (Model / Year / Engine)
+      placeholder: "e.g. Volvo V50 1.6D MY2010 (no VIN)"
+    validations:
+      required: false
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened & steps to reproduce
+      description: Include expected vs. actual behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Sanitized logs / screenshots
+      render: text
+    validations:
+      required: false
