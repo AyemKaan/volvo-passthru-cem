@@ -1,4 +1,4 @@
-# Volvo PassThru CEM (`v2.30.03`)
+# Volvo PassThru CEM (`v2.30.04`)
 
 <div align="center">
 
@@ -8,7 +8,7 @@
 **Lead Systems Engineer:** [Ayem Kaan Yildirim — Automotive Systems & Energy Storage Engineer](https://kaanyildirim.com/)  
 **Zero Enterprise Runtime Overhead (`127.0.0.1:8090`) · Dual-Bus HS-CAN + MS-CAN · Volvo D2-on-CAN, ISO-TP & RAM-SBL (`CEM` / `CEML` / `DIM` / `ECM`)**
 
-[![Release](https://img.shields.io/badge/Release-v2.30.03-blue.svg)](#-quick-start)
+[![Release](https://img.shields.io/badge/Release-v2.30.04-blue.svg)](#-quick-start)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011%20(32%2F64--bit)-lightgrey.svg)](#-platform--hardware-compatibility-matrix)
 [![Recommended VCI](https://img.shields.io/badge/Recommended%20VCI-Teensy%204.0%20Dual--CAN%20J2534-0284c7.svg)](https://github.com/AyemKaan/teensy4-dual-can-j2534)
 [![Live Verified](https://img.shields.io/badge/Live%20Verified-2010%20Volvo%20V50%201.6D%20(P1)-10b981.svg)](#-3-subsystem-architecture--how-it-works)
@@ -203,10 +203,10 @@ flowchart TD
 
 Starting with **`v2.30.00`**, this repository is licensed under **GNU GPL v3.0** ([LICENSE](LICENSE)) and publishes the **complete, unencrypted source code for all 6 tabs**—including the live P1 `CarConfig` Sector-0 writer and the full multi-ECU `RAM-SBL` read/differential-write C++ engine with all 4 embedded SBL payloads:
 
-| Component | Included in Git Source | Included in [GitHub Release ZIP](https://github.com/AyemKaan/volvo-passthru-cem/releases/tag/v2.30.03) |
+| Component | Included in Git Source | Included in [GitHub Release ZIP](https://github.com/AyemKaan/volvo-passthru-cem/releases/tag/v2.30.04) |
 | :--- | :---: | :---: |
 | **Tabs 1–5 C++ Engine** (`volvo_diag_server.cpp`: J2534 Dual-Bus, D2/ISO-TP/UDS, DTC lookup, Live Telemetry & CSV, Service Reference, ECU ID/Terminal, Factory CEM `CarConfig` read, 6-mode `JC`, dry-run & live Sector-0 writer) | ✅ Open Source (GPL-3.0) | ✅ |
-| **Unencrypted 6-Tab Web UI** (`index.html`, no obfuscation) | ✅ Open Source (GPL-3.0) | ✅ |
+| **Unencrypted 6-Tab Web UI** (`index.html`, no obfuscation) | ✅ Open Source (GPL-3.0) | ✅ Embedded inside `.exe` (`RCDATA 201`) |
 | **Tab 6 Offline Image Workbench** (Hex/ASCII viewer, backup diff, image import, P1/EDC16 checksum validator) | ✅ Open Source (GPL-3.0) | ✅ |
 | **Tab 6 Live RAM-SBL ECU Read/Write Engine & 4 Embedded SBL Payloads** (`volvo_sbl_embedded.generated.h`: `CEM 0x50`, `CEML 0x40`, `DIM 0x51`, `ECM 0x11` `EDC16C34`) | ✅ Open Source (GPL-3.0) | ✅ |
 | **Tab 5 Optional Teensy 4.x `CEM PIN Recovery (VC1)` Serial Bridge & Firmware Generator** ([`tools/cem_pin_cracker/`](tools/cem_pin_cracker/README.md)) | ✅ Open Source (GPL-3.0) | Source repo only |
@@ -219,13 +219,13 @@ Requires **Visual Studio 2022 Build Tools** (or Community/Pro/Enterprise) with t
 build_server.bat
 volvo_diag_server.exe --selftest
 ```
-Run `volvo_diag_server.exe` with `index.html` in the same folder.
+Run `volvo_diag_server.exe` directly — `index.html` is embedded inside the executable (`RCDATA 201`), with an optional local `index.html` override for development.
 
 ---
 
 ## 7. Quick Start
 
-1. Download **`Volvo_PassThru_CEM_v2.30.03.zip`** from **[Releases](https://github.com/AyemKaan/volvo-passthru-cem/releases)** or build directly from source using `build_server.bat`.
+1. Download **`Volvo_PassThru_CEM_v2.30.04.zip`** from **[Releases](https://github.com/AyemKaan/volvo-passthru-cem/releases)** (3-file portable ZIP: `volvo_diag_server.exe`, `README.md`, `LICENSE`) or build directly from source using `build_server.bat`.
 2. Install your Windows **32-bit SAE J2534 PassThru** driver—for **100% guaranteed HS-CAN + MS-CAN compatibility**, use **[Teensy 4.0 Dual-CAN J2534](https://github.com/AyemKaan/teensy4-dual-can-j2534)**—and connect the adapter between PC USB and the vehicle OBD-II port.
 3. Switch ignition to **Position II** (engine OFF; maintain steady battery voltage `>= 12.2V` when performing ECU operations).
 4. Launch **`volvo_diag_server.exe`** and open **`http://127.0.0.1:8090`** in any modern browser.
@@ -236,7 +236,7 @@ Run `volvo_diag_server.exe` with `index.html` in the same folder.
 > Because this is an independent open-source (`GNU GPL-3.0`) Windows release pending **SignPath Foundation** EV code signing, Chrome may show *"Uncommon download"* or Windows SmartScreen may show *"Windows protected your PC"*. After verifying integrity below, click **More info → Run anyway** (never disable antivirus software).
 > - **Verify SHA-256 checksum (PowerShell):**
 >   ```powershell
->   Get-FileHash .\Volvo_PassThru_CEM_v2.30.03.zip -Algorithm SHA256
+>   Get-FileHash .\Volvo_PassThru_CEM_v2.30.04.zip -Algorithm SHA256
 >   Get-FileHash .\volvo_diag_server.exe -Algorithm SHA256
 >   ```
 >   Compare against the checksums in the [latest release notes](https://github.com/AyemKaan/volvo-passthru-cem/releases/latest) or `SHA256SUMS.txt`.

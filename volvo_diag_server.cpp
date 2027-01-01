@@ -1,5 +1,5 @@
 // ============================================================================
-// Volvo PassThru CEM v2.30.03 · Full 6-Tab Open Source J2534 Suite (GPL-3.0)
+// Volvo PassThru CEM v2.30.04 · Full 6-Tab Open Source J2534 Suite (GPL-3.0)
 // Author  : Kaan Yıldırım (Ayem Kaan Yildirim)
 // Website : https://kaanyildirim.com/
 // GitHub  : https://github.com/AyemKaan
@@ -2078,7 +2078,7 @@ bool ConnectVci(const std::string& targetInput, const std::string& profileHint, 
 // Forward declaration for SHA-256 integrity check on embedded UI payload
 static std::string Sha256Hex(const uint8_t* data, size_t len);
 
-// Load HTML File (resolves index.html strictly next to executable — no CWD fallback)
+// Load HTML File (uses embedded RCDATA 201 when standalone, with optional local index.html override)
 std::string LoadHtmlFile() {
     std::string html;
     char exePath[MAX_PATH] = {0};
@@ -2099,7 +2099,20 @@ std::string LoadHtmlFile() {
         }
     }
     if (html.empty()) {
-        return "<html><body><h2>Volvo PassThru CEM v2.30.03</h2><p>Place <code>index.html</code> next to <code>volvo_diag_server.exe</code>.</p><p>by <a href=\"https://kaanyildirim.com/\">Kaan Yıldırım</a> · <a href=\"https://github.com/AyemKaan/volvo-passthru-cem\">https://github.com/AyemKaan/volvo-passthru-cem</a> (GNU GPL-3.0)</p></body></html>";
+        HRSRC hRes = FindResourceA(NULL, MAKEINTRESOURCEA(201), RT_RCDATA);
+        if (hRes) {
+            HGLOBAL hData = LoadResource(NULL, hRes);
+            if (hData) {
+                DWORD sz = SizeofResource(NULL, hRes);
+                const char* ptr = static_cast<const char*>(LockResource(hData));
+                if (ptr && sz > 0) {
+                    html.assign(ptr, sz);
+                }
+            }
+        }
+    }
+    if (html.empty()) {
+        return "<html><body><h2>Volvo PassThru CEM v2.30.04</h2><p>Embedded UI resource missing. Place <code>index.html</code> next to <code>volvo_diag_server.exe</code>.</p><p>by <a href=\"https://kaanyildirim.com/\">Kaan Yıldırım</a> · <a href=\"https://github.com/AyemKaan/volvo-passthru-cem\">https://github.com/AyemKaan/volvo-passthru-cem</a> (GNU GPL-3.0)</p></body></html>";
     }
     const std::string metaAttrPlaceholder = "content=\"__VOLVO_CSRF_TOKEN__\"";
     size_t tp = html.find(metaAttrPlaceholder);
@@ -13885,7 +13898,7 @@ int main(int argc, char* argv[]) {
     }
     SetConsoleCtrlHandler(ConsoleExitHandler, TRUE);
     std::cout << "=================================================================\n";
-    std::cout << "  Volvo PassThru CEM v2.30.03 · Full 6-Tab Open Source (GPL-3.0) \n";
+    std::cout << "  Volvo PassThru CEM v2.30.04 · Full 6-Tab Open Source (GPL-3.0) \n";
     std::cout << "  by Kaan Yıldırım · https://kaanyildirim.com/\n";
     std::cout << "  GitHub: https://github.com/AyemKaan/volvo-passthru-cem\n";
     std::cout << "  Dual-Bus HS/MS-CAN (Pin 3/11) + K-Line + D2-on-CAN + RAM-SBL   \n";
