@@ -9,7 +9,7 @@
 **Zero Enterprise Runtime Overhead (`127.0.0.1:8090`) · Dual-Bus HS-CAN + MS-CAN · Volvo D2-on-CAN, ISO-TP & RAM-SBL (`CEM` / `CEML` / `DIM` / `ECM`)**
 
 [![Release](https://img.shields.io/badge/Release-v2.30.04-blue.svg)](#-quick-start)
-[![Language](https://img.shields.io/badge/Languages-EN%20%7C%20TR%20%7C%20DE%20%7C%20NL%20%7C%20FR%20%7C%20ZH%20%7C%20RU-blueviolet.svg)](#-quick-start)
+[![Language](https://img.shields.io/badge/Languages-15%20(EN%20%7C%20TR%20%7C%20DE%20%7C%20NL%20%7C%20FR%20%7C%20ES%20%7C%20IT%20%7C%20SV%20%7C%20PL%20%7C%20PT%20%7C%20ZH%20%7C%20RU%20%7C%20JA%20%7C%20KO%20%7C%20AR)-blueviolet.svg)](#-quick-start)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011%20(32%2F64--bit)-lightgrey.svg)](#-platform--hardware-compatibility-matrix)
 [![Recommended VCI](https://img.shields.io/badge/Recommended%20VCI-Teensy%204.0%20Dual--CAN%20J2534-0284c7.svg)](https://github.com/AyemKaan/teensy4-dual-can-j2534)
 [![Live Verified](https://img.shields.io/badge/Live%20Verified-2010%20Volvo%20V50%201.6D%20(P1)-10b981.svg)](#-3-subsystem-architecture--how-it-works)
