@@ -46,3 +46,21 @@ and any modified or derivative work based on it:
    attempting to relicense or distribute modified versions as closed-source
    or proprietary software, automatically terminates your rights under the
    license and constitutes copyright infringement.
+
+5. Third-Party Open-Source Attribution:
+   The embedded HCS12 RAM-resident Secondary Bootloader (SBL) Intel HEX
+   payloads (`SBL_HC12S9X_CAN4_1400.hex`, `SBL_HC12S9X_CAN0_1400.hex`, and
+   `SBL_HC12S_CAN0_3000.hex`) included in `volvo_sbl_embedded.generated.h`
+   are sourced from:
+     - Alain94W/VolvoSBLUploaderTool (GNU GPL-3.0)
+       https://github.com/Alain94W/VolvoSBLUploaderTool
+   The `SBL_MPC562_EDC16_RW_7FC000.hex` RAM-SBL payload is original open-source
+   work by Kaan Yıldırım (GNU GPL-3.0).
+
+6. Trademark & Non-Affiliation Notice:
+   Volvo PassThru CEM is an independent, community-developed open-source
+   project. It is NOT affiliated with, sponsored by, endorsed by, or
+   associated with Volvo Car Corporation or its subsidiaries. "Volvo" and
+   all vehicle model names referenced herein are trademarks or registered
+   trademarks of their respective owners, used strictly for compatibility
+   and interoperability identification.

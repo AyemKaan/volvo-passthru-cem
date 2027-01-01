@@ -1,4 +1,4 @@
-# Volvo PassThru CEM (`v2.30.04`)
+# Volvo PassThru CEM (`v2.30.05`)
 
 <div align="center">
 
@@ -8,7 +8,7 @@
 **Lead Systems Engineer:** [Ayem Kaan Yildirim — Automotive Systems & Energy Storage Engineer](https://kaanyildirim.com/)  
 **Zero Enterprise Runtime Overhead (`127.0.0.1:8090`) · Dual-Bus HS-CAN + MS-CAN · Volvo D2-on-CAN, ISO-TP & RAM-SBL (`CEM` / `CEML` / `DIM` / `ECM`)**
 
-[![Release](https://img.shields.io/badge/Release-v2.30.04-blue.svg)](#-quick-start)
+[![Release](https://img.shields.io/badge/Release-v2.30.05-blue.svg)](#-quick-start)
 [![Language](https://img.shields.io/badge/Languages-15%20(EN%20%7C%20TR%20%7C%20DE%20%7C%20NL%20%7C%20FR%20%7C%20ES%20%7C%20IT%20%7C%20SV%20%7C%20PL%20%7C%20PT%20%7C%20ZH%20%7C%20RU%20%7C%20JA%20%7C%20KO%20%7C%20AR)-blueviolet.svg)](#-quick-start)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011%20(32%2F64--bit)-lightgrey.svg)](#-platform--hardware-compatibility-matrix)
 [![Recommended VCI](https://img.shields.io/badge/Recommended%20VCI-Teensy%204.0%20Dual--CAN%20J2534-0284c7.svg)](https://github.com/AyemKaan/teensy4-dual-can-j2534)
@@ -16,6 +16,9 @@
 [![License](https://img.shields.io/badge/License-GPL--3.0-green.svg)](LICENSE)
 
 </div>
+
+> [!NOTE]
+> **Trademark & Non-Affiliation Disclaimer:** **Volvo PassThru CEM** is an independent, community-developed open-source project (`GNU GPL-3.0`). It is **not affiliated with, sponsored by, or endorsed by Volvo Car Corporation**. "Volvo" and all vehicle model names are trademarks of their respective owners, used solely for compatibility identification.
 
 ---
 
@@ -38,7 +41,7 @@ flowchart LR
 ### Core Architectural Design Principles
 - **Strict Loopback Binding & Security Hardening (`v2.30.03`):** The HTTP server binds exclusively to `INADDR_LOOPBACK` (`127.0.0.1:8090`) with `SO_EXCLUSIVEADDRUSE`, enforces per-launch CSPRNG `X-Volvo-Token` CSRF protection, strict `Host`/`Origin`/`Sec-Fetch-Site`/`Content-Type`/`POST` checks, lexer-aware JSON parsing, canonical backup/DLL path guards, and **fails closed** on hardware errors—negative ECU responses (`NRC`) or bus timeouts are surfaced directly rather than falling back to simulated responses.
 - **Anti-Brick & Read-Only Safety Interlocks (`v2.30.03`):** Mutating commands enforce live vehicle-state verification (`RPM == 0`, `Speed == 0`), hardware battery voltage gating (`>= 12.2V` pre-check and `>= 11.8V` pre-erase), `SblHwProfile.allowWrite` gating (`000031327215`, `MC9S12XDT384`, and wildcard `ecm_hs` locked read-only), `EDC16C34` unverified zone locks, `CROSS_HW_PBL_MISMATCH` and `HCS12` reset vector guards, `2×` repeatable Sector-0 reads, `FlushFileBuffers`-verified backups, and strict `READ_ONLY_SESSION_LOCK` transport allowlisting.
-- **Zero External Database Runtime:** Factory fault lookup tables (`10,839` DTC groups / `30,236` module-disambiguated variants, `4,147` legacy fallback records, and `80` TR/EN service reference guides across `44` models) plus an **Offline ISO 3779 Volvo VIN Decoder (`1999–2015` models, engines & transmissions)** are compiled deterministically into the `/MD` Universal CRT executable at build time, eliminating installation friction and runtime drift.
+- **Zero External Database Runtime:** Community-authored factual fault lookup tables (`2,018` clean deduplicated DTC entries, `159` module-disambiguated core reference variants, and `24` original bilingual TR/EN technical service guides across `20` model groups) plus an **Offline ISO 3779 Volvo VIN Decoder (`1999–2015` models, engines & transmissions)** are compiled deterministically into the `/MD` Universal CRT executable at build time, eliminating installation friction and runtime drift.
 - **Multi-Layer Write Safety Interlocks:** Any ECU memory or configuration write flow enforces hardware battery voltage gating (`>= 12.2V` or explicit unmeasured confirmation), live engine-stopped verification (`RPM == 0`), dry-run diff verification, full pre-write snapshot backup, protected bootloader boundary locks, and post-program readback verification.
 
 ---
@@ -129,7 +132,7 @@ flowchart TD
 >   - **DIM:** **`31296236`** (`MC9S12HZ256`, `256 KB` Flash + `2 KB` EEPROM, `MS-CAN 125k`, `0x51`).
 >   - **ECM:** Bosch `EDC16C34` (**`31211076`**, `MPC562`, `2.0 MB` Flash, `HS-CAN 500k`, `0x11 / 0x7A`).
 > - **Experimental Read-Only Fallback / Strictly Write-Locked Hardware (`MY2011–2012 PJB 0x4F / 31327215`):**
->   - **Later MY2011–2012 P1 `PJB` / `CEM` variants (`31327215`, VIDA variant `3420`, `MC9S12XDT384` `384 KB` Flash, `MS-CAN 125k` D2 address `0x4F` — e.g., `2012 V50 D3 / D2`):** An **experimental read-only `MS-CAN 0x4F` fallback** (`D2 B9 FC` `CarConfig`, `B9 F0`/`F5` identification, read-only DTC probe, and offline Dry-Run preview) is now included in the source tree for community testing, while **all live write, DTC clear, and RAM-SBL operations remain strictly locked (`READ_ONLY_VARIANT_LOCK`)**. On these units, `HS-CAN 0x50` queries can time out because `CarConfig` (`D2 B9 FC`) is exposed on `MS-CAN 0x4F`. Although `000031327215` (`MC9S12XDT384`, `PartID 0xC411`) appears in `LookupSblHwProfile` from hardware reference data, its PBL/SBL bootloader compatibility, PIN handshake, and `384 KB` Flash/CarConfig/checksum offsets are **unverified** — do **not** attempt live CarConfig or Flash writes on `31327215` / `0x4F` modules.
+>   - **Later MY2011–2012 P1 `PJB` / `CEM` variants (`31327215`, PJB variant `3420`, `MC9S12XDT384` `384 KB` Flash, `MS-CAN 125k` D2 address `0x4F` — e.g., `2012 V50 D3 / D2`):** An **experimental read-only `MS-CAN 0x4F` fallback** (`D2 B9 FC` `CarConfig`, `B9 F0`/`F5` identification, read-only DTC probe, and offline Dry-Run preview) is now included in the source tree for community testing, while **all live write, DTC clear, and RAM-SBL operations remain strictly locked (`READ_ONLY_VARIANT_LOCK`)**. On these units, `HS-CAN 0x50` queries can time out because `CarConfig` (`D2 B9 FC`) is exposed on `MS-CAN 0x4F`. Although `000031327215` (`MC9S12XDT384`, `PartID 0xC411`) appears in `LookupSblHwProfile` from hardware reference data, its PBL/SBL bootloader compatibility, PIN handshake, and `384 KB` Flash/CarConfig/checksum offsets are **unverified** — do **not** attempt live CarConfig or Flash writes on `31327215` / `0x4F` modules.
 >   - **Other unverified units:** `31296881`, early MY2004–2007 P1 CEMs, and physical Volvo `P2` / `P3` vehicles remain untested on live hardware.
 
 ### Vehicle Platform Support (`DecodeVolvoVinInfo`)
@@ -175,7 +178,7 @@ flowchart TD
 ---
 
 ### Tab 3: Service & Calibration Reference Library
-*Searchable TR/EN service & calibration guides covering 44 Volvo models, strictly isolated from executable vehicle commands.*
+*Searchable original bilingual TR/EN technical service & calibration guides across 20 Volvo model groups, strictly isolated from executable vehicle commands.*
 ![Tab 3: Service & Calibrations](docs/screenshots/03_service_calibrations.png)
 
 ---
@@ -204,7 +207,7 @@ flowchart TD
 
 Starting with **`v2.30.00`**, this repository is licensed under **GNU GPL v3.0** ([LICENSE](LICENSE)) and publishes the **complete, unencrypted source code for all 6 tabs**—including the live P1 `CarConfig` Sector-0 writer and the full multi-ECU `RAM-SBL` read/differential-write C++ engine with all 4 embedded SBL payloads:
 
-| Component | Included in Git Source | Included in [GitHub Release ZIP](https://github.com/AyemKaan/volvo-passthru-cem/releases/tag/v2.30.04) |
+| Component | Included in Git Source | Included in [GitHub Release ZIP](https://github.com/AyemKaan/volvo-passthru-cem/releases/tag/v2.30.05) |
 | :--- | :---: | :---: |
 | **Tabs 1–5 C++ Engine** (`volvo_diag_server.cpp`: J2534 Dual-Bus, D2/ISO-TP/UDS, DTC lookup, Live Telemetry & CSV, Service Reference, ECU ID/Terminal, Factory CEM `CarConfig` read, 6-mode `JC`, dry-run & live Sector-0 writer) | ✅ Open Source (GPL-3.0) | ✅ |
 | **Unencrypted 6-Tab Web UI** (`index.html`, no obfuscation) | ✅ Open Source (GPL-3.0) | ✅ Embedded inside `.exe` (`RCDATA 201`) |
@@ -226,7 +229,7 @@ Run `volvo_diag_server.exe` directly — `index.html` is embedded inside the exe
 
 ## 7. Quick Start
 
-1. Download **`Volvo_PassThru_CEM_v2.30.04.zip`** from **[Releases](https://github.com/AyemKaan/volvo-passthru-cem/releases)** (3-file portable ZIP: `volvo_diag_server.exe`, `README.md`, `LICENSE`) or build directly from source using `build_server.bat`.
+1. Download **`Volvo_PassThru_CEM_v2.30.05.zip`** from **[Releases](https://github.com/AyemKaan/volvo-passthru-cem/releases)** (3-file portable ZIP: `volvo_diag_server.exe`, `README.md`, `LICENSE`) or build directly from source using `build_server.bat`.
 2. Install your Windows **32-bit SAE J2534 PassThru** driver—for **100% guaranteed HS-CAN + MS-CAN compatibility**, use **[Teensy 4.0 Dual-CAN J2534](https://github.com/AyemKaan/teensy4-dual-can-j2534)**—and connect the adapter between PC USB and the vehicle OBD-II port.
 3. Switch ignition to **Position II** (engine OFF; maintain steady battery voltage `>= 12.2V` when performing ECU operations).
 4. Launch **`volvo_diag_server.exe`** and open **`http://127.0.0.1:8090`** in any modern browser.
@@ -237,7 +240,7 @@ Run `volvo_diag_server.exe` directly — `index.html` is embedded inside the exe
 > Because this is an independent open-source (`GNU GPL-3.0`) Windows release pending **SignPath Foundation** EV code signing, Chrome may show *"Uncommon download"* or Windows SmartScreen may show *"Windows protected your PC"*. After verifying integrity below, click **More info → Run anyway** (never disable antivirus software).
 > - **Verify SHA-256 checksum (PowerShell):**
 >   ```powershell
->   Get-FileHash .\Volvo_PassThru_CEM_v2.30.04.zip -Algorithm SHA256
+>   Get-FileHash .\Volvo_PassThru_CEM_v2.30.05.zip -Algorithm SHA256
 >   Get-FileHash .\volvo_diag_server.exe -Algorithm SHA256
 >   ```
 >   Compare against the checksums in the [latest release notes](https://github.com/AyemKaan/volvo-passthru-cem/releases/latest) or `SHA256SUMS.txt`.
@@ -259,7 +262,15 @@ Run `volvo_diag_server.exe` directly — `index.html` is embedded inside the exe
   - **[volvo-p1-ecu-communication-architecture](https://github.com/AyemKaan/volvo-p1-ecu-communication-architecture)** — Complete Volvo P1 (`C30 / S40 / V50 / C70`) multi-ECU working architecture reference (Dual-MCU `CEM 0x50` / `CEML 0x40`, `250 kbps` Inter-MCU CAN, `Volcano` 116-route gateway, `36` LIN frames, `BCM ↔ CEM ↔ ECM / DIM`, and `ICM / IAM / AUD MOST` fiber-optic ring — English & Turkish).
 - **License:** Copyright (C) 2026 [Kaan Yıldırım](https://kaanyildirim.com/) — Licensed under the **GNU General Public License v3.0 (GPL-3.0)** (`SPDX-License-Identifier: GPL-3.0-or-later`). See [LICENSE](LICENSE).
 - **Mandatory Attribution Notice (GNU GPL-3.0 Section 7(b)):** Any copy, fork, redistribution, or derivative work must visibly retain **`Kaan Yıldırım`**, **`https://kaanyildirim.com/`**, and **`https://github.com/AyemKaan/volvo-passthru-cem`** in source headers, documentation, exported reports, console banners, and interactive user interfaces (*Appropriate Legal Notices*). Removing attribution or closing the source terminates license rights. See [NOTICE](NOTICE).
-- **Third-Party Reference Data:** OEM service reference texts and diagnostic identifiers remain the property of their respective owners.
+- **Third-Party Open-Source RAM-SBL Attribution:** The embedded HCS12 RAM-resident SBL Intel HEX payloads (`SBL_HC12S9X_CAN4_1400.hex`, `SBL_HC12S9X_CAN0_1400.hex`, and `SBL_HC12S_CAN0_3000.hex`) are sourced from **[Alain94W/VolvoSBLUploaderTool](https://github.com/Alain94W/VolvoSBLUploaderTool)** (GNU GPL-3.0). `SBL_MPC562_EDC16_RW_7FC000.hex` is original open-source work by Kaan Yıldırım (GNU GPL-3.0).
+- **Trademark & Non-Affiliation:** Independent open-source project; not affiliated with, sponsored by, or endorsed by Volvo Car Corporation. "Volvo" and vehicle model names are trademarks of their respective owners, used solely for compatibility identification.
+
+---
+
+### `v2.30.05` Clean-Room Reference Rewrite, GPL-3.0 SBL Attribution & Tab 5 UI Fix
+- **Original Bilingual Reference Guides & Sanitized DTC Tables:** Replaced legacy service reference text with **24 originally authored TR/EN technical guides** (`REF-SRV-001`..`REF-SRV-024`) and **159 clean module-disambiguated core DTC variants** (`REF-DTC-*`). Sanitized `volvo_dtc_full.generated.h` to **`2,018` clean factual entries** (removing 2,129 placeholders and OCR/language artifacts) and renumbered internal lookup keys in `volvo_vin_decoder.generated.h`.
+- **GPL-3.0 Attribution & Trademark Disclaimers:** Added explicit attribution for `Alain94W/VolvoSBLUploaderTool` (GNU GPL-3.0) in `volvo_sbl_embedded.generated.h`, `NOTICE`, and `README.md`, plus clear independent non-affiliation disclaimers.
+- **Tab 5 Laptop Viewport Scroll Fix:** Applied scrollable layout rules to `#coding` so the P1 142-byte raw map and configuration parameters remain accessible on smaller laptop displays (reported by `Geci79` / VCC).
 
 ---
 
@@ -271,7 +282,7 @@ Run `volvo_diag_server.exe` directly — `index.html` is embedded inside the exe
 - **`MongoosePro JLR` & Strict J2534-1/2 Transport Compatibility:** Preserves partial-batch `PassThruReadMsgs` frames when strict SAE J2534-1 drivers (`monpj432.dll`) return `ERR_TIMEOUT (0x09)` or `ERR_BUFFER_OVERFLOW (0x11)` with `numRx > 0`, filters `TX_MSG_TYPE` echoes, adds automatic single-controller `CAN_PS` (`0x030B`) HS↔MS pin-switching (`msCanMuxed`) while refusing live MS-CAN SBL flashing without simultaneous dual-bus hardware, permits one-shot normal-mode `0xD8` D2 wake broadcasts in `Read-Only` mode (periodic `0xD8` stays disabled), and hardens single-target `<meta>` CSRF token injection.
 
 ### `v2.30.02` Read-Only Safety Hardening (Thanks to `Geci79` / VCC Static Review)
-- **VIN Probe Hygiene:** Removed service `0xB8` (*Write Data Block By Offset* in VIDA 3420) from the `PJB 0x4F` MS-CAN VIN probe and disabled `0xB8` across the entire session in Read-Only mode. Only read-only `0xB9 0xFB` / `0xB9 0xF0` are used on `PJB 0x4F`.
+- **VIN Probe Hygiene:** Removed service `0xB8` (*Write Data Block By Offset* in PJB variant 3420) from the `PJB 0x4F` MS-CAN VIN probe and disabled `0xB8` across the entire session in Read-Only mode. Only read-only `0xB9 0xFB` / `0xB9 0xF0` are used on `PJB 0x4F`.
 - **Transport-Layer `READ_ONLY_SESSION_LOCK`:** Once `Read-Only` is checked in the top bar (or `PJB 0x4F` responds on MS-CAN), a deny-by-default allowlist is enforced directly inside `SendReceiveD2_Locked` and `SendReceiveIsoTpOnBus_Locked` (`0xB9`, `0xAE`, `0xA6`, `0xA7`, OBD `01–0A`, UDS `19/22/3E` only) — blocking all writes, clears, actuations, raw terminal frames, security access, and SBL ops before anything reaches the J2534 adapter.
 - **Strict 142-Byte Double-Read Integrity:** `PJB 0x4F` `B9 FC` reads require **exact 142 bytes**, header `0x8C`, valid `$C101` checksum, and **two identical consecutive reads** before accepting a baseline (fails closed otherwise).
 - **Offline Self-Test Expansion:** `--selftest` now tests both allowlist rejection and truncated/oversized/bad-header/bad-checksum/mismatched CarConfig acquisitions.

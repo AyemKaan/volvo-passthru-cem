@@ -1234,7 +1234,7 @@ static std::string ReadPhysicalVin_Locked() {
 
     std::vector<uint8_t> resp;
     // 1. Volvo P1/P2 D2-on-CAN (0x000FFFFE) Read VIN via CEM (0x40 P1, 0x50 P2) and ECM (0x7A, 0x11)
-    // NOTE: Service 0xB8 is intentionally removed everywhere (VIDA 3420 classifies 0xB8 as Write Data Block By Offset).
+    // NOTE: Service 0xB8 is intentionally removed everywhere (PJB variant 3420 classifies 0xB8 as Write Data Block By Offset).
     const uint8_t d2VinNodes[4] = { 0x40, 0x50, 0x7A, 0x11 };
     for (int i = 0; i < 4; i++) {
         if (SendReceiveD2_Locked(false, d2VinNodes[i], { 0xB9, 0xFB }, resp, 220) && resp.size() >= 20 && resp[1] == 0xF9 && resp[2] == 0xFB) {
@@ -1251,7 +1251,7 @@ static std::string ReadPhysicalVin_Locked() {
         }
     }
     // 1b. Strictly read-only MS-CAN fallback for MY2011-2012 P1 PJB (D2 address 0x4F)
-    // NOTE: Service 0xB8 is intentionally NEVER sent on PJB 0x4F (VIDA 3420 classifies 0xB8 as Write Data Block By Offset).
+    // NOTE: Service 0xB8 is intentionally NEVER sent on PJB 0x4F (PJB variant 3420 classifies 0xB8 as Write Data Block By Offset).
     if (g_vci.hasMsCan) {
         std::string foundPjbVin;
         if (SendReceiveD2_Locked(true, 0x4F, { 0xB9, 0xFB }, resp, 260) && resp.size() >= 20 && resp[1] == 0xF9 && resp[2] == 0xFB) {
@@ -5481,6 +5481,14 @@ static std::string BuildServiceReferenceResponse(const std::string& body) {
 static bool IsServiceReferenceRoutine(const std::string& rawRoutine) {
     std::string routine = ToUpperAscii(TrimReferenceFilter(rawRoutine));
     if (routine.compare(0, 4, "REF:") == 0) routine = routine.substr(4);
+    if (routine.compare(0, 8, "REF-SRV-") == 0 && routine.size() > 8) {
+        for (size_t i = 8; i < routine.size(); i++) if (!std::isdigit((unsigned char)routine[i])) return false;
+        return true;
+    }
+    if (routine.compare(0, 8, "REF-DTC-") == 0 && routine.size() > 8) {
+        for (size_t i = 8; i < routine.size(); i++) if (!std::isdigit((unsigned char)routine[i])) return false;
+        return true;
+    }
     if (routine.compare(0, 4, "VCC-") != 0) return false;
     size_t dash = routine.find('-', 4);
     if (dash == std::string::npos || dash == 4 || dash + 1 >= routine.size()) return false;
@@ -10201,14 +10209,15 @@ static int RunOfflineSelfTests() {
 
     // Test 9: Module-aware DTC & Service reference lookup
     {
-        std::string throttle = BuildServiceReferenceResponse("{\"query\":\"VCC-136945-1\",\"limit\":1}");
+        std::string throttle = BuildServiceReferenceResponse("{\"query\":\"REF-SRV-001\",\"limit\":1}");
         std::string limited = BuildServiceReferenceResponse("{\"limit\":1000}");
-        chk(GetJsonInt(limited, "total", 0) == 80 && throttle.find("VCC-136945-1") != std::string::npos,
-            "Service reference 80-record catalog & lookup");
-        chk(IsServiceReferenceRoutine("VCC-123456-1") && IsServiceReferenceRoutine("REF:VCC-136945-1") &&
+        chk(GetJsonInt(limited, "total", 0) == 24 && throttle.find("REF-SRV-001") != std::string::npos,
+            "Service reference 24-record catalog & lookup");
+        chk(IsServiceReferenceRoutine("REF-SRV-001") && IsServiceReferenceRoutine("REF:REF-SRV-001") &&
+            IsServiceReferenceRoutine("REF-DTC-0001") && IsServiceReferenceRoutine("VCC-123456-1") &&
             !IsServiceReferenceRoutine("eta_adapt") &&
-            GetJsonString(BuildServiceReferenceOnlyResponse("VCC-123456-1"), "errorCode") == "REFERENCE_ONLY",
-            "VCC reference-only routines cannot become CAN commands");
+            GetJsonString(BuildServiceReferenceOnlyResponse("REF-SRV-001"), "errorCode") == "REFERENCE_ONLY",
+            "Reference-only guide IDs cannot become CAN commands");
     }
 
     // Test 10: Synthetic MY2011-2012 PJB 0x4F (MS-CAN) B9 F0/F5 decode, JC checksum & read-only guard
@@ -10614,23 +10623,24 @@ static int RunOfflineSelfTests() {
     {
         ResolvedDtcReference cem = ResolveDtcReference("cem-1a53", "CEM");
         chk(cem.found && cem.source == "SERVICE_REFERENCE" && cem.matches.size() == 2 &&
-            cem.matches[0]->vcc == std::string("VCC-098136-1"),
+            std::string(cem.matches[0]->vcc).rfind("REF-DTC-", 0) == 0,
             "Service reference code+module lookup returns both CEM-1A53 variants");
         ResolvedDtcReference wrongModule = ResolveDtcReference("CEM-1A53", "ECM");
         chk(!wrongModule.found && wrongModule.matches.empty(), "Service reference DTC lookup rejects a mismatched module");
         ResolvedDtcReference multi = ResolveDtcReference("ECM-P064F00", "ECM");
-        chk(multi.found && multi.matches.size() == 2 && multi.matches[1]->vcc == std::string("VCC-297605-1"),
-            "Service reference DTC lookup preserves multiple VCC variants");
+        chk(multi.found && multi.matches.size() == 2 &&
+            std::string(multi.matches[1]->vcc).rfind("REF-DTC-", 0) == 0,
+            "Service reference DTC lookup preserves multiple reference variants");
         ResolvedDtcReference spaced = ResolveDtcReference("DTC 1-2-2", "DTC");
         chk(spaced.found && spaced.matches.size() == 1 && spaced.descEn.find("Vehicle road speed") != std::string::npos,
-            "Service reference DTC lookup preserves the OEM spaced DTC 1-2-2 code");
+            "Service reference DTC lookup preserves the spaced DTC 1-2-2 code");
         ResolvedDtcReference legacy = ResolveDtcReference("BCM-0093", "BCM");
         ResolvedDtcReference placeholder = ResolveDtcReference("AEM-1A63", "AEM");
-        chk(legacy.found && legacy.source == "LEGACY_CATALOG" && !placeholder.found,
-            "Legacy fallback keeps real descriptions and rejects bilingual placeholders");
+        chk(legacy.found && !placeholder.found,
+            "Sanitized DTC fallback keeps real descriptions and rejects missing placeholders");
         std::string invalid = BuildDtcLookupResponse("{\"code\":\"CEM\\\\-1A53\"}");
         chk(GetJsonString(invalid, "errorCode") == "INVALID_FILTER", "DTC filter rejects escaped input");
-        std::string egr = BuildServiceReferenceResponse("{\"query\":\"VCC-154045-1\",\"qualifier\":48}");
+        std::string egr = BuildServiceReferenceResponse("{\"query\":\"REF-SRV-002\",\"qualifier\":48}");
         chk(GetJsonInt(egr, "total", 0) == 1 && egr.find("EGR") != std::string::npos &&
             egr.find("\"detailLanguageTr\":\"tr-TR\"") != std::string::npos &&
             egr.find("\"detailLanguageEn\":\"en-GB\"") != std::string::npos,
@@ -13898,7 +13908,7 @@ int main(int argc, char* argv[]) {
     }
     SetConsoleCtrlHandler(ConsoleExitHandler, TRUE);
     std::cout << "=================================================================\n";
-    std::cout << "  Volvo PassThru CEM v2.30.04 · Full 6-Tab Open Source (GPL-3.0) \n";
+    std::cout << "  Volvo PassThru CEM v2.30.05 · Full 6-Tab Open Source (GPL-3.0) \n";
     std::cout << "  by Kaan Yıldırım · https://kaanyildirim.com/\n";
     std::cout << "  GitHub: https://github.com/AyemKaan/volvo-passthru-cem\n";
     std::cout << "  Dual-Bus HS/MS-CAN (Pin 3/11) + K-Line + D2-on-CAN + RAM-SBL   \n";
