@@ -12,6 +12,8 @@ on:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 jobs:
   build-and-sign:
@@ -89,8 +91,14 @@ jobs:
           ) | Set-Content -Path "./dist/SHA256SUMS.txt" -Encoding ASCII
           Get-Content "./dist/SHA256SUMS.txt"
 
-      - name: Upload signed release assets
-        if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
+      - name: Generate GitHub Build Provenance Attestations
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            ./volvo_diag_server.exe
+            ./dist/Volvo_PassThru_CEM_${{ steps.meta.outputs.tag }}.zip
+
+      - name: Upload release assets (signed when SignPath is configured)
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}

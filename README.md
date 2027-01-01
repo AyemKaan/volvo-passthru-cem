@@ -231,6 +231,21 @@ Run `volvo_diag_server.exe` with `index.html` in the same folder.
 4. Launch **`volvo_diag_server.exe`** and open **`http://127.0.0.1:8090`** in any modern browser.
 5. Select your J2534 device in the top toolbar and click **Connect** → **Auto Detect**.
 
+> [!NOTE]
+> ### SmartScreen, SHA-256, Build Provenance & VirusTotal Verification
+> Because this is an independent open-source (`GNU GPL-3.0`) Windows release pending **SignPath Foundation** EV code signing, Chrome may show *"Uncommon download"* or Windows SmartScreen may show *"Windows protected your PC"*. After verifying integrity below, click **More info → Run anyway** (never disable antivirus software).
+> - **Verify SHA-256 checksum (PowerShell):**
+>   ```powershell
+>   Get-FileHash .\Volvo_PassThru_CEM_v2.30.03.zip -Algorithm SHA256
+>   Get-FileHash .\volvo_diag_server.exe -Algorithm SHA256
+>   ```
+>   Compare against the checksums in the [latest release notes](https://github.com/AyemKaan/volvo-passthru-cem/releases/latest) or `SHA256SUMS.txt`.
+> - **Verify GitHub Build Provenance Attestation (upcoming CI releases):**
+>   ```powershell
+>   gh attestation verify .\Volvo_PassThru_CEM_<tag>.zip --owner AyemKaan
+>   ```
+> - **Check on VirusTotal:** Search any release SHA-256 at `https://www.virustotal.com/gui/search/<SHA256>` (direct links are published in every release description).
+
 ---
 
 ## 8. Engineering Credits, Related Projects & License
@@ -291,6 +306,6 @@ Run `volvo_diag_server.exe` with `index.html` in the same folder.
 
 ---
 
-## Code Signing Policy
+## Code Signing & Build Provenance Policy
 
-Free open-source code signing workflow prepared for [SignPath.io](https://signpath.io) / [SignPath Foundation](https://signpath.org). See [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md) for provenance, team roles, privacy policy, and signature verification instructions (`Get-AuthenticodeSignature .\volvo_diag_server.exe`).
+Release builds are transparently compiled on GitHub-hosted `windows-latest` runners via [`.github/workflows/release-sign.yml`](.github/workflows/release-sign.yml) with **GitHub Build Provenance Attestations** (`actions/attest-build-provenance@v2`), `SHA256SUMS.txt`, and free open-source Authenticode signing prepared for [SignPath.io](https://signpath.io) / [SignPath Foundation](https://signpath.org). See [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md) for provenance, team roles, privacy policy, and verification commands (`Get-AuthenticodeSignature .\volvo_diag_server.exe` and `gh attestation verify`).
