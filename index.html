@@ -1,7 +1,7 @@
 <!doctype html>
 <!--
   ============================================================================
-  Volvo PassThru CEM v2.30.06 · J2534 Diagnostic Suite (GPL-3.0 Open Source)
+  Volvo PassThru CEM v2.30.07 · J2534 Diagnostic Suite (GPL-3.0 Open Source)
   Author  : Kaan Yıldırım (Ayem Kaan Yildirim)
   Website : https://kaanyildirim.com/
   GitHub  : https://github.com/AyemKaan
@@ -90,13 +90,20 @@ tr:hover td{background:#e0f2fe}
 .immo-grid button{height:25px;text-align:left;padding:2px 6px;min-width:0;overflow:hidden;text-overflow:ellipsis}
 .statusbar{background:#0f172a;color:#cbd5e1;border-top:1px solid #020617;padding:3px 10px;font-size:11px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
 @media(max-width:1024px){.split,.service-tools-grid{grid-template-columns:1fr}}
-#coding.view{overflow-y:auto;padding-right:2px}
-#coding .split{flex:1 0 auto;min-height:560px;overflow:visible;align-items:stretch}
-#coding .pane{height:auto;min-height:540px;overflow:visible}
-#coding #p1RawCard{max-height:none!important;flex-shrink:0}
-#coding #p1RawCard .table-wrap{min-height:180px;max-height:300px;overflow:auto}
-#coding .coding-params-wrap{flex:1 1 auto;min-height:280px;max-height:62vh;overflow:auto}
-#coding #codingLog{min-height:160px;max-height:300px;overflow:auto}
+#coding.view{overflow:hidden;gap:4px}
+#coding .action-bar{padding:3px 6px;gap:4px}
+#coding .split{flex:1;min-height:0;overflow:hidden;align-items:stretch}
+#coding .pane{height:100%;min-height:0;overflow:hidden}
+#coding #p1RawCard{flex:0 1 44%;min-height:145px;max-height:46%;overflow:hidden}
+#coding #p1RawCard .table-wrap{flex:1;min-height:0;overflow:auto}
+#coding .coding-params-wrap{flex:1;min-height:0;overflow:auto}
+#coding #codingLog{flex:1;min-height:90px;overflow:auto}
+#coding details#cemCrackerPanel{flex:0 0 auto;height:auto;min-height:0;overflow:hidden}
+#coding details#cemCrackerPanel>summary{cursor:pointer;list-style:none}
+#coding details#cemCrackerPanel>summary::-webkit-details-marker{display:none}
+#coding details#cemCrackerPanel>summary .vc1-caret::before{content:'▸ ';display:inline-block}
+#coding details#cemCrackerPanel[open]>summary .vc1-caret::before{content:'▾ '}
+@media(max-width:1024px),(max-height:660px){#coding.view{overflow-y:auto}#coding .split{flex:1 0 auto;min-height:460px}}
 .dtc-search{display:flex;gap:4px;align-items:center;flex-wrap:wrap}
 .dtc-search input{width:155px}
 .dtc-search select{width:88px}
@@ -539,7 +546,7 @@ tr:hover td{background:#e0f2fe}
             <button class="plat-tab" data-plat="ALL" onclick="filterPlatform('ALL')">All Platforms (68)</button>
             <span id="cemHardwareBadge" class="mono" data-i="cemHwWaiting" style="margin-left:auto;font-weight:700;color:#64748b;background:#e2e8f0;padding:1px 6px;border-radius:2px;font-size:10.5px">Waiting for Connection...</span>
           </div>
-          <div id="p1RawCard" style="border-bottom:2px solid #0284c7;background:#f8fafc;display:flex;flex-direction:column">
+          <div id="p1RawCard" style="border-bottom:2px solid #0284c7;background:#f8fafc;display:none;flex-direction:column">
             <div style="display:flex;gap:6px;padding:4px 7px;background:#e0f2fe;border-bottom:1px solid #7dd3fc;align-items:center;flex-wrap:wrap;font-size:11px">
               <strong style="color:#0c4a6e" data-i="p1RawTitle">P1 CEM 0x50 Raw CarConfig Map (0x03C100..0x03C18D · 142 Bytes)</strong>
               <span id="p1MapSourceBadge" class="mono" data-i="p1MapSourceWaiting" style="background:#ffffff;border:1px solid #94a3b8;padding:1px 6px;border-radius:3px;color:#334155">Source: Waiting</span>
@@ -636,14 +643,14 @@ tr:hover td{background:#e0f2fe}
           <pre id="codingLog" class="log-box">--</pre>
         </div>
       </div>
-      <div id="cemCrackerPanel" class="pane" style="flex:0 0 auto;height:auto;max-height:none">
-        <div class="pane-head" style="background:#7c2d12">
-          <span data-i="cemCrackerTitle">3. CEM PIN Recovery (Teensy VC1 · P1 / P2)</span>
+      <details id="cemCrackerPanel" class="pane">
+        <summary class="pane-head" style="background:#7c2d12">
+          <span><span class="vc1-caret"></span><span data-i="cemCrackerTitle">3. CEM PIN Recovery (Teensy VC1 · P1 / P2)</span></span>
           <span class="mono" style="font-size:10px">GPL-3.0 · <a href="https://github.com/vtl/volvo-cem-cracker" target="_blank" rel="noopener noreferrer" style="color:#fed7aa">vtl/volvo-cem-cracker</a> · <a href="https://github.com/vtl/volvo-cem-cracker/blob/master/doc/schematic.png" target="_blank" rel="noopener noreferrer" data-i="cemCrackerSchematic" style="color:#fed7aa">Hardware schematic</a></span>
-        </div>
+        </summary>
         <div style="padding:5px 8px;background:#fff7ed;border-bottom:1px solid #fdba74;color:#7c2d12;font-size:11px;line-height:1.4">
           <div data-i="cemCrackerHardware">This does not calculate a PIN from EEPROM: it measures physical CAN response timing. Requires Teensy 4.x, HS/MS-CAN transceivers and CAN-RX connected to digital pin 2. DiCE/J2534 alone is insufficient; P3 is not supported.</div>
-          <div data-i="cemCrackerSafety" style="margin-top:3px;font-weight:600">Engine OFF, ignition II and battery support required. Programming-mode and reset frames are broadcast to ALL ECUs. Starting closes J2534; RAM-SBL cannot run concurrently. Reset the Teensy before every new session.</div>
+          <div data-i="cemCrackerSafety" style="margin-top:3px;font-weight:600">Engine OFF, ignition II and battery support required. Programming-mode and reset frames are broadcast to ALL ECUs. Starting closes J2534; SBL/CFE cannot run concurrently. Reset the Teensy before every new session.</div>
         </div>
         <div style="display:flex;align-items:center;gap:5px;padding:5px 8px;flex-wrap:wrap;background:#f8fafc">
           <label for="cemCrackerPort" data-i="cemCrackerPortLabel">Teensy serial port:</label>
@@ -664,7 +671,7 @@ tr:hover td{background:#e0f2fe}
           <span id="cemCrackerStatus" style="font-size:11px;color:#334155;min-width:180px" data-i="cemCrackerIdle">No recovery session.</span>
         </div>
         <pre id="cemCrackerLog" class="log-box" style="flex:0 0 52px;min-height:52px;max-height:52px;font-size:10px;padding:4px 7px">--</pre>
-      </div>
+      </details>
     </section>
 
     <!-- TAB 6: RAM-SBL ECU MEMORY (DIM 0x51 / CEM 0x50 / CEML 0x40) -->
@@ -809,14 +816,14 @@ tr:hover td{background:#e0f2fe}
 
   <footer class="statusbar">
     <div id="activity">Ready</div>
-    <div style="font-size:11px;color:#94a3b8">Volvo PassThru CEM v2.30.06 · Native C++ J2534 Engine · <a href="https://github.com/AyemKaan/volvo-passthru-cem/blob/main/LICENSE" target="_blank" rel="noopener" style="color:#4ade80;text-decoration:none">GPL-3.0 License</a> · by <a href="https://kaanyildirim.com/" target="_blank" rel="noopener" style="color:#38bdf8;text-decoration:none">Kaan Yıldırım</a> · <a href="https://kaanyildirim.com/" target="_blank" rel="noopener" style="color:#cbd5e1;text-decoration:none">kaanyildirim.com</a> · <a href="https://github.com/AyemKaan/volvo-passthru-cem" target="_blank" rel="noopener" style="color:#cbd5e1;text-decoration:none">GitHub</a></div>
+    <div style="font-size:11px;color:#94a3b8">Volvo PassThru CEM v2.30.07 · Native C++ J2534 Engine · <a href="https://github.com/AyemKaan/volvo-passthru-cem/blob/main/LICENSE" target="_blank" rel="noopener" style="color:#4ade80;text-decoration:none">GPL-3.0 License</a> · by <a href="https://kaanyildirim.com/" target="_blank" rel="noopener" style="color:#38bdf8;text-decoration:none">Kaan Yıldırım</a> · <a href="https://kaanyildirim.com/" target="_blank" rel="noopener" style="color:#cbd5e1;text-decoration:none">kaanyildirim.com</a> · <a href="https://github.com/AyemKaan/volvo-passthru-cem" target="_blank" rel="noopener" style="color:#cbd5e1;text-decoration:none">GitHub</a></div>
     <div id="firmware" class="mono">--</div>
   </footer>
 </div>
 
 <script>
 // ============================================================================
-// Volvo PassThru CEM v2.30.06 · Full 6-Tab Open Source Frontend (GPL-3.0)
+// Volvo PassThru CEM v2.30.07 · Full 6-Tab Open Source Frontend (GPL-3.0)
 // Author  : Kaan Yıldırım (Ayem Kaan Yildirim)
 // Website : https://kaanyildirim.com/
 // GitHub  : https://github.com/AyemKaan
@@ -3908,12 +3915,7 @@ function updateLanguage(newLang) {
   });
   setSblIgnitionState(sblIgnitionMode);
   updateCfeVehicleBanner();
-  renderModulesTable();
-  renderHiddenFeatures();
-    renderModulesTable();
-    updateServiceTabConstraints();
-  if (typeof applySblVehicleTargetFilter === 'function') applySblVehicleTargetFilter();
-  else if (typeof updateSblTargetUi === 'function') updateSblTargetUi();
+  if (typeof applyVehicleProfileToAllTabs === 'function') applyVehicleProfileToAllTabs();
   if (typeof renderSblHexPage === 'function') renderSblHexPage();
   if (typeof populateSblDiffBaseSelect === 'function') populateSblDiffBaseSelect();
   if ($('sblDropZone') && !sblDropZoneActive) $('sblDropZone').textContent = t('sblDropZoneText');
@@ -5668,16 +5670,25 @@ if (window.location.hash) {
   }
 }
 
-// Render Modules Table (Model & Platform Filtered)
+// Render Modules Table (Model, Platform & Vehicle Hardware Filtered)
 function renderModulesTable() {
   const tbody = $('modules');
   if (!tbody) return;
   tbody.innerHTML = '';
+  const vp = getVehicleProfile();
   const plat = getActiveVehiclePlatform();
+  const responded = (vp.scannedModules instanceof Set) ? vp.scannedModules : null;
 
   const filteredModules = volvoModulesCatalog.filter(m => {
-    if (plat === 'ALL') return true;
-    return m.platforms.includes(plat);
+    if (plat !== 'ALL' && !m.platforms.includes(plat)) return false;
+    if (responded && responded.has(m.id)) return true;
+    if (vp.hasProfile) {
+      if (m.id === 'DEM' && vp.hasAWD === false) return false;
+      if (m.id === 'ADM' && (vp.fuel === 'Petrol' || vp.hasAdm === false)) return false;
+      if (m.id === 'TCM' && vp.hasManualOnly === true) return false;
+      if (m.id === 'TRM' && vp.trmPresent === false) return false;
+    }
+    return true;
   });
 
   filteredModules.forEach(m => {
@@ -5692,35 +5703,224 @@ function renderModulesTable() {
     } else {
       statusBadge = `<span class="tag-none" style="color:#64748b">○ ${L('Taranmadı', 'Not Scanned')}</span>`;
     }
+    let busText = `${m.bus} · ${m.addr}`;
+    if (m.id === 'CEM' && vp.pjb0x4f) {
+      busText = 'MS-CAN (125k) · D2 0x4F (PJB 3420 · Read-Only)';
+    }
     tr.innerHTML = `
       <td class="mono"><strong>${m.id}</strong></td>
       <td>${m.name}</td>
-      <td class="mono" style="font-size:11px">${m.bus} · ${m.addr}</td>
+      <td class="mono" style="font-size:11px">${busText}</td>
       <td>${statusBadge}</td>
       <td class="mono" style="text-align:center"><strong>${m.dtcCount}</strong></td>
     `;
     tbody.appendChild(tr);
   });
-  $('ecuCountBadge').textContent = `(${filteredModules.length} Modules for Volvo ${plat})`;
+  const labelPlat = vp.hasProfile && vp.model ? `${vp.model} (${plat})` : `Volvo ${plat}`;
+  $('ecuCountBadge').textContent = `(${filteredModules.length} Modules for ${labelPlat})`;
+
+  // Keep Tab 1 DTC reference module dropdown aligned with active vehicle units
+  const dtcModSel = $('dtcReferenceModule');
+  if (dtcModSel && dtcModSel.dataset.vehicleSynced !== `${plat}|${filteredModules.map(x => x.id).join(',')}`) {
+    const prev = dtcModSel.value;
+    dtcModSel.innerHTML = '';
+    const autoOpt = document.createElement('option');
+    autoOpt.value = '';
+    autoOpt.setAttribute('data-i', 'dtcModuleAuto');
+    autoOpt.textContent = t('dtcModuleAuto') || 'Module (auto)';
+    dtcModSel.appendChild(autoOpt);
+    filteredModules.forEach(m => {
+      const op = document.createElement('option');
+      op.value = m.id;
+      op.textContent = m.id;
+      dtcModSel.appendChild(op);
+    });
+    if (prev && Array.from(dtcModSel.options).some(o => o.value === prev)) dtcModSel.value = prev;
+    dtcModSel.dataset.vehicleSynced = `${plat}|${filteredModules.map(x => x.id).join(',')}`;
+  }
 }
 
 // Platform & Model Constraint Filter Helpers
 let currentActivePlatform = 'AUTO';
 
+function getVehicleProfile() {
+  const ad = state.autoDetect || null;
+  const dv = state.decodedVin || null;
+  const profSel = ($('profileSelect') ? $('profileSelect').value : 'auto').toLowerCase();
+  const hasP1Cc = Array.isArray(p1BaselineBytes) && p1BaselineBytes.length === 142;
+  const scanned = (state.scannedModules instanceof Set) ? state.scannedModules : null;
+  const pjb0x4f = !!(state.hardwareReadOnlyLatched || state.readOnlyReason === 'PJB_0x4F_MS_CAN' || (ad && (ad.pjb0x4f || ad.hardwareReadOnlyLatched)));
 
-// Update Service Tab & IMA Inputs based on Active Model & Engine
+  const hasProfile = !!(ad || dv || (profSel && profSel !== 'auto') || hasP1Cc || pjb0x4f);
+
+  let platform = '';
+  if (ad && ad.platform && ad.platform !== 'UNKNOWN') platform = String(ad.platform).toUpperCase();
+  else if (dv && dv.platform && dv.platform !== 'UNKNOWN') platform = String(dv.platform).toUpperCase();
+  else if (dv && dv.model && typeof inferPlatformFromModelName === 'function') platform = inferPlatformFromModelName(dv.model);
+  if (!platform) {
+    if (profSel === 'p3_uds') platform = 'P3';
+    else if (profSel.startsWith('p2_')) platform = 'P2';
+    else if (profSel.startsWith('p1_') || hasP1Cc || pjb0x4f) platform = 'P1';
+    else platform = (currentActivePlatform !== 'AUTO' && currentActivePlatform !== 'ALL') ? currentActivePlatform : 'P1';
+  }
+
+  const model = (ad && ad.model) || (dv && dv.model ? `Volvo ${dv.model}` : '') || '';
+  const year = (ad && ad.year) ? Number(ad.year) : ((dv && dv.year) ? Number(dv.year) : ((dv && dv.modelYear) ? Number(dv.modelYear) : 0));
+
+  let fuel = '';
+  if (ad && ad.fuel && ad.fuel !== 'Unknown') fuel = ad.fuel;
+  else if (dv && dv.fuel && dv.fuel !== 'Unknown') fuel = dv.fuel;
+  else if (profSel === 'p1_diesel' || profSel === 'p2_d5') fuel = 'Diesel';
+  else if (profSel === 'p1_petrol' || profSel === 'p2_petrol') fuel = 'Petrol';
+
+  const cylinders = (ad && Number(ad.cylinders) > 0) ? Number(ad.cylinders)
+                  : ((dv && Number(dv.cylinders) > 0) ? Number(dv.cylinders) : 0);
+  const engineCode = (ad && ad.engineCode) || (dv && dv.engine) || '';
+  const engineType = (ad && ad.engineType) || (dv && dv.engineType) || '';
+  const ecmFamily = (ad && ad.ecmFamily) || (dv && dv.ecmFamily) || '';
+  const cemFamily = (ad && ad.cemFamily) || (dv && dv.cemFamily) || '';
+
+  const hasEPB = (ad && typeof ad.hasEPB === 'boolean') ? ad.hasEPB
+               : ((dv && typeof dv.hasEPB === 'boolean') ? dv.hasEPB : (platform === 'P3'));
+  const hasDPF = (ad && typeof ad.hasDPF === 'boolean') ? ad.hasDPF
+               : ((dv && typeof dv.hasDPF === 'boolean') ? dv.hasDPF : (fuel === 'Diesel'));
+  const hasAWD = (ad && typeof ad.hasAWD === 'boolean') ? ad.hasAWD
+               : ((dv && typeof dv.hasAWD === 'boolean') ? dv.hasAWD : null);
+  const hasBMS = (ad && typeof ad.hasBMS === 'boolean') ? ad.hasBMS
+               : ((dv && typeof dv.hasBMS === 'boolean') ? dv.hasBMS : (platform === 'P3'));
+  const hasTurbo = (ad && typeof ad.hasTurbo === 'boolean') ? ad.hasTurbo
+                 : ((dv && typeof dv.hasTurbo === 'boolean') ? dv.hasTurbo : null);
+  const hasAutoTrans = (ad && typeof ad.hasAutoTrans === 'boolean') ? ad.hasAutoTrans
+                     : ((dv && typeof dv.hasAutoTrans === 'boolean') ? dv.hasAutoTrans : null);
+  const hasManualOnly = (ad && typeof ad.hasManualOnly === 'boolean') ? ad.hasManualOnly
+                      : ((dv && typeof dv.hasManualOnly === 'boolean') ? dv.hasManualOnly : false);
+  const hasAdm = (ad && typeof ad.hasAdm === 'boolean') ? ad.hasAdm
+               : ((dv && typeof dv.hasAdm === 'boolean') ? dv.hasAdm : null);
+
+  let trmPresent = null;
+  if (scanned && scanned.has('TRM')) trmPresent = true;
+  else if (ad && typeof ad.trmPresent === 'boolean') trmPresent = ad.trmPresent;
+  else if (hasP1Cc) trmPresent = (p1BaselineBytes[86] > 1);
+  else if (scanned && state.hasMsCan && !state.msCanMuxed) trmPresent = false;
+
+  return {
+    hasProfile, platform, model, year, fuel, cylinders, engineCode, engineType,
+    ecmFamily, cemFamily, hasEPB, hasDPF, hasAWD, hasBMS, hasTurbo,
+    hasAutoTrans, hasManualOnly, hasAdm, pjb0x4f, trmPresent, scannedModules: scanned
+  };
+}
+
+function syncTab4ForVehicle(vp) {
+  const plat = getActiveVehiclePlatform();
+  const identSel = $('identEcuSelect');
+  if (identSel) {
+    const prev = identSel.value;
+    const responded = (vp.scannedModules instanceof Set) ? vp.scannedModules : null;
+    const mods = volvoModulesCatalog.filter(m => {
+      if (plat !== 'ALL' && !m.platforms.includes(plat)) return false;
+      if (responded && responded.has(m.id)) return true;
+      if (vp.hasProfile) {
+        if (m.id === 'DEM' && vp.hasAWD === false) return false;
+        if (m.id === 'ADM' && (vp.fuel === 'Petrol' || vp.hasAdm === false)) return false;
+        if (m.id === 'TCM' && vp.hasManualOnly === true) return false;
+        if (m.id === 'TRM' && vp.trmPresent === false) return false;
+      }
+      return true;
+    });
+    identSel.innerHTML = '';
+    mods.forEach(m => {
+      const op = document.createElement('option');
+      op.value = m.id;
+      op.textContent = (m.id === 'CEM' && vp.pjb0x4f)
+        ? 'CEM (MS-CAN 0x4F PJB · Read-Only)'
+        : `${m.id} (${m.addr})`;
+      identSel.appendChild(op);
+    });
+    if (prev && Array.from(identSel.options).some(o => o.value === prev)) identSel.value = prev;
+  }
+
+  const busSel = $('terminalBusSelect');
+  if (busSel) {
+    const kOpt = Array.from(busSel.options).find(o => o.value === 'KLINE');
+    if (kOpt) {
+      const allowKLine = (!vp.hasProfile || vp.platform === 'P2');
+      kOpt.disabled = !allowKLine;
+      kOpt.hidden = !allowKLine;
+      if (!allowKLine && busSel.value === 'KLINE') busSel.value = 'HS_CAN';
+    }
+  }
+  const termTarget = $('terminalTargetId');
+  if (termTarget) {
+    termTarget.placeholder = (vp.hasProfile && vp.platform === 'P3')
+      ? '0x7E0 / 0x726 (UDS)'
+      : '0x000FFFFE (Volvo D2)';
+  }
+}
+
+function syncTab5ForVehicle(vp) {
+  const statusEl = $('codingReadStatus');
+  if (statusEl && vp.hasProfile) {
+    if (vp.pjb0x4f) {
+      statusEl.textContent = L(
+        'PJB 0x4F (31327215) · MS-CAN 125k · Salt-Okunur 142B + Dry-Run',
+        'PJB 0x4F (31327215) · MS-CAN 125k · Read-Only 142B + Dry-Run'
+      );
+    } else if (vp.platform === 'P3') {
+      statusEl.textContent = L(
+        'P3 UDS (0x726) · Yazma kilitli (bayt haritası doğrulanmadı)',
+        'P3 UDS (0x726) · Writes locked (byte map unverified)'
+      );
+    } else if (vp.platform === 'P2') {
+      statusEl.textContent = L(
+        'P2 CEM (D2 0x50) · P1 142B CarConfig yazma bu platformda kilitli',
+        'P2 CEM (D2 0x50) · P1 142B CarConfig write locked on this platform'
+      );
+    } else {
+      statusEl.textContent = L(
+        'CEM: D2 0x50/0x40 (P1) · 0x03C100 Sektör 0 (1 KB)',
+        'CEM: D2 0x50/0x40 (P1) · 0x03C100 Sector 0 (1 KB)'
+      );
+    }
+  }
+  const writeBtn = $('writeP1SectorBtn');
+  if (writeBtn && vp.hasProfile) {
+    const lockLive = (vp.platform === 'P2' || vp.platform === 'P3' || vp.pjb0x4f || isReadOnlyActive());
+    if (lockLive) {
+      writeBtn.disabled = true;
+      writeBtn.title = L(
+        'Bu araç/oturum profilinde canlı P1 Sektör 0 yazma güvenlik gereği kilitli.',
+        'Live P1 Sector 0 writing is safety-locked for this vehicle/session profile.'
+      );
+    }
+  }
+}
+
+function applyVehicleProfileToAllTabs() {
+  const vp = getVehicleProfile();
+  renderModulesTable();
+  renderMetricsTable();
+  updateServiceTabConstraints();
+  renderActuatorsTable();
+  syncTab4ForVehicle(vp);
+  renderHiddenFeatures();
+  syncTab5ForVehicle(vp);
+  if (typeof applySblVehicleTargetFilter === 'function') applySblVehicleTargetFilter();
+}
+
+// Update Service Tab & IMA Inputs based on Active Model, Platform, Engine & Hardware
 function updateServiceTabConstraints() {
+  const vp = getVehicleProfile();
   const plat = getActiveVehiclePlatform();
   const prof = ($('profileSelect') ? $('profileSelect').value : 'p2_d5').toLowerCase();
-  const isPetrol = prof.includes('petrol');
-  const isP3 = (plat === 'P3');
-  const isEarlyP2 = (prof === 'p2_kline');
+  const isPetrol = vp.hasProfile ? (vp.fuel === 'Petrol' || vp.fuel === 'Electric') : prof.includes('petrol');
+  const isDiesel = vp.hasProfile ? (vp.fuel === 'Diesel') : !isPetrol;
+  const isEarlyP2 = (prof === 'p2_kline') || (vp.hasProfile && vp.platform === 'P2' && vp.year > 0 && vp.year <= 2004);
 
   // 1. EPB Pad Replacement: P3 Only!
   const epbOpenBtn = document.querySelector('[data-service="epb_open"]');
   const epbCloseBtn = document.querySelector('[data-service="epb_close"]');
   if (epbOpenBtn && epbCloseBtn) {
-    if (!isP3) {
+    if (!vp.hasEPB) {
       epbOpenBtn.disabled = true;
       epbCloseBtn.disabled = true;
       epbOpenBtn.title = 'N/A on P2/P1: Mechanical handbrake lever with cable';
@@ -5733,30 +5933,46 @@ function updateServiceTabConstraints() {
     }
   }
 
-  // 2. DPF Regeneration & Fuel Bleed: Diesel Only!
+  // 2. DPF Regeneration & Fuel Bleed: Diesel (+ DPF) Only!
   const dpfBtn = document.querySelector('[data-service="dpf_regen"]');
   const fuelBtn = document.querySelector('[data-service="fuel_bleed"]');
   if (dpfBtn) {
-    dpfBtn.disabled = isPetrol;
-    dpfBtn.title = isPetrol ? 'N/A on Petrol/Gasoline: No DPF fitted' : 'Trigger DPF Regen';
+    const noDpf = !isDiesel || (vp.hasProfile && vp.hasDPF === false);
+    dpfBtn.disabled = noDpf;
+    dpfBtn.title = noDpf ? 'N/A: Petrol/EV or no DPF fitted on this engine' : 'Trigger DPF Regen';
   }
   if (fuelBtn) {
-    fuelBtn.disabled = isPetrol;
-    fuelBtn.title = isPetrol ? 'N/A on Petrol: Fuel primer bleed is for Diesel' : 'Run fuel primer pump';
+    fuelBtn.disabled = !isDiesel;
+    fuelBtn.title = !isDiesel ? 'N/A on Petrol/EV: Fuel primer bleed is for Diesel' : 'Run fuel primer pump';
+  }
+
+  // 2b. ETA Throttle Adaptation (Petrol) & Haldex DEM Oil Reset (AWD)
+  const etaBtn = document.querySelector('[data-service="eta_adapt"]');
+  if (etaBtn) {
+    etaBtn.disabled = isDiesel;
+    etaBtn.title = isDiesel ? 'N/A on Diesel: ETA throttle adaptation is for Petrol engines' : 'Electronic Throttle Adaptation';
+  }
+  const demBtn = document.querySelector('[data-service="dem_oil"]');
+  if (demBtn) {
+    const noAwd = vp.hasProfile && vp.hasAWD === false;
+    demBtn.disabled = noAwd;
+    demBtn.title = noAwd ? 'N/A on FWD: No Haldex AWD (DEM) fitted' : 'Haldex AWD Pump Test & Oil Reset';
   }
 
   // 3. BMS Reset: Not available on early 1999-2004 P2
   const bmsBtn = document.querySelector('[data-service="bms_reset"]');
   if (bmsBtn) {
-    bmsBtn.disabled = isEarlyP2;
-    bmsBtn.title = isEarlyP2 ? 'N/A on Early P2: No LIN-bus battery sensor' : 'Reset battery monitoring';
+    const noBms = isEarlyP2 || (vp.hasProfile && vp.hasBMS === false);
+    bmsBtn.disabled = noBms;
+    bmsBtn.title = noBms ? 'N/A: No LIN-bus battery monitoring sensor (BMS)' : 'Reset battery monitoring';
   }
 
-  // 4. Injector IMA Coding: Cylinders based on model
+  // 4. Injector IMA Coding: Cylinders based on actual decoded engine (supports 5-cyl P1 D5204T5 & D5!)
   const cyl5 = $('imaCyl5');
   const imaReadBtn = $('imaReadBtn');
   const imaWriteBtn = $('imaWriteBtn');
   if (cyl5) {
+    const has5Cyl = (vp.cylinders >= 5) || (!vp.hasProfile && plat !== 'P1');
     if (isPetrol) {
       cyl5.disabled = true;
       cyl5.value = 'N/A';
@@ -5766,7 +5982,7 @@ function updateServiceTabConstraints() {
         const c = $(`imaCyl${i}`);
         if (c) { c.disabled = true; c.value = 'N/A'; }
       }
-    } else if (plat === 'P1') {
+    } else if (!has5Cyl) {
       cyl5.disabled = true;
       cyl5.value = 'N/A (4-Cyl)';
       if (imaReadBtn) imaReadBtn.disabled = false;
@@ -5777,7 +5993,7 @@ function updateServiceTabConstraints() {
         if (c) c.disabled = false;
       }
     } else {
-      // P2/P3 D5 (5 Cylinders)
+      // 5-Cyl Diesel (P1 D5204T5 / D5, P2/P3 D5)
       cyl5.disabled = false;
       if (cyl5.value.includes('N/A')) cyl5.value = '';
       if (imaReadBtn) imaReadBtn.disabled = false;
@@ -5804,9 +6020,7 @@ window.filterPlatform = function(plat) {
   document.querySelectorAll('.plat-tab').forEach(b => {
     b.classList.toggle('active', b.getAttribute('data-plat') === plat);
   });
-  renderHiddenFeatures();
-    renderModulesTable();
-    updateServiceTabConstraints();
+  applyVehicleProfileToAllTabs();
 };
 
 window.filterCodingCat = function(cat) {
@@ -6246,11 +6460,24 @@ function renderHiddenFeatures() {
   });
 }
 
-// Render Telemetry
+// Render Telemetry (filtered by detected engine, turbo, DPF, gearbox & AWD)
 function renderMetricsTable() {
   const tbody = $('metrics');
+  if (!tbody) return;
   tbody.innerHTML = '';
-  liveMetricsDefs.forEach(m => {
+  const vp = getVehicleProfile();
+  const dieselOnlyIds = new Set(['rail_pressure', 'fuel_temp', 'dpf_soot', 'dpf_diff_press', 'dpf_temp', 'egr_pct']);
+  const dpfOnlyIds = new Set(['dpf_soot', 'dpf_diff_press', 'dpf_temp']);
+  const turboOnlyIds = new Set(['boost_actual', 'boost_target', 'boost_rel_bar']);
+
+  liveMetricsDefs.filter(m => {
+    if (!vp.hasProfile) return true;
+    if ((vp.fuel === 'Petrol' || vp.fuel === 'Electric') && dieselOnlyIds.has(m.id)) return false;
+    if (vp.hasDPF === false && dpfOnlyIds.has(m.id)) return false;
+    if (vp.hasTurbo === false && turboOnlyIds.has(m.id)) return false;
+    if (vp.hasManualOnly === true && m.id === 'trans_temp') return false;
+    return true;
+  }).forEach(m => {
     const tr = document.createElement('tr');
     tr.innerHTML = `
       <td><strong>${m.name}</strong></td>
@@ -6262,8 +6489,12 @@ function renderMetricsTable() {
   });
 
   const tbodyDb = $('dbMetrics');
+  if (!tbodyDb) return;
   tbodyDb.innerHTML = '';
-  chassisMetricsDefs.forEach(m => {
+  chassisMetricsDefs.filter(m => {
+    if (vp.hasProfile && vp.hasAWD === false && (m.id === '0x2001' || m.id === '0x2002')) return false;
+    return true;
+  }).forEach(m => {
     const tr = document.createElement('tr');
     tr.innerHTML = `
       <td class="mono">${m.id}</td>
@@ -6275,15 +6506,20 @@ function renderMetricsTable() {
   });
 }
 
-// Render Actuators (Filtered by ECU dropdown & search input)
+// Render Actuators (Filtered by ECU dropdown, search input & detected engine/turbo)
 function renderActuatorsTable() {
   const tbody = $('activeTestRows');
   if (!tbody) return;
   tbody.innerHTML = '';
+  const vp = getVehicleProfile();
   const ecuFilter = $('actuatorEcuSelect') ? $('actuatorEcuSelect').value : 'ALL';
   const query = ($('actuatorSearch') ? $('actuatorSearch').value : '').trim().toLowerCase();
 
   const filtered = activeTestsCatalog.filter(a => {
+    if (vp.hasProfile) {
+      if ((vp.fuel === 'Petrol' || vp.fuel === 'Electric') && (a.name.includes('EGR') || a.name.includes('VNT'))) return false;
+      if (vp.hasTurbo === false && a.name.includes('VNT')) return false;
+    }
     const matchEcu = (ecuFilter === 'ALL' || a.ecu === ecuFilter);
     const matchText = !query || a.name.toLowerCase().includes(query) || a.ecu.toLowerCase().includes(query) || a.hex.toLowerCase().includes(query);
     return matchEcu && matchText;
@@ -6398,7 +6634,7 @@ async function apiCall(endpoint, data = {}) {
     });
     const json = await res.json();
     if (json && (json.readOnlySession === true || json.errorCode === 'READ_ONLY_SESSION_LOCK' || json.errorCode === 'READ_ONLY_VARIANT_LOCK')) {
-      syncReadOnlyUi(true, !!(json.hardwareReadOnlyLatched || json.readOnlyReason === 'PJB_0x4F_MS_CAN' || state.hardwareReadOnlyLatched));
+      syncReadOnlyUi(true, !!(json.hardwareReadOnlyLatched || json.pjb0x4f || json.readOnlyReason === 'PJB_0x4F_MS_CAN' || state.hardwareReadOnlyLatched));
     }
     return json;
   } catch (err) {
@@ -6697,7 +6933,7 @@ if ($('customConnect')) $('customConnect').addEventListener('click', async () =>
     state.hasMsCan = !!res.hasMsCan;
     state.msCanMuxed = !!res.msCanMuxed;
     state.readOnlyReason = res.readOnlyReason || '';
-    syncReadOnlyUi(!!res.readOnlySession, !!res.readOnlySession && res.readOnlyReason === 'PJB_0x4F_MS_CAN');
+    syncReadOnlyUi(!!res.readOnlySession, !!(res.hardwareReadOnlyLatched || res.pjb0x4f || (res.readOnlySession && res.readOnlyReason === 'PJB_0x4F_MS_CAN')));
     $('connLed').classList.add('on');
     $('voltage').textContent = (res.voltage && res.voltage > 0) ? res.voltage.toFixed(1) + ' V' : '-- V';
     $('activity').textContent = `Connected: ${dll}`;
@@ -6729,13 +6965,13 @@ if ($('disconnectBtn')) $('disconnectBtn').addEventListener('click', async () =>
   state.scannedModules = null;
   state.liveCodingReadVerified = false;
   p1LiveReadOnly = false;
-  if (typeof applySblVehicleTargetFilter === 'function') applySblVehicleTargetFilter();
   syncReadOnlyUi(false, false);
   $('connection').textContent = 'OFFLINE';
   $('connLed').classList.remove('on');
   $('voltage').textContent = '-- V';
   $('activity').textContent = (res && res.message) ? res.message : 'Disconnected.';
   logTo('serviceLog', 'VCI disconnected and session lock cleared.');
+  if (typeof applyVehicleProfileToAllTabs === 'function') applyVehicleProfileToAllTabs();
 });
 
 if ($('strictReadOnlyChk')) $('strictReadOnlyChk').addEventListener('change', async e => {
@@ -6763,7 +6999,7 @@ async function ensureConnected() {
     state.hasMsCan = !!res.hasMsCan;
     state.msCanMuxed = !!res.msCanMuxed;
     state.readOnlyReason = res.readOnlyReason || '';
-    syncReadOnlyUi(!!res.readOnlySession, !!res.readOnlySession && res.readOnlyReason === 'PJB_0x4F_MS_CAN');
+    syncReadOnlyUi(!!res.readOnlySession, !!(res.hardwareReadOnlyLatched || res.pjb0x4f || (res.readOnlySession && res.readOnlyReason === 'PJB_0x4F_MS_CAN')));
     $('connLed').classList.add('on');
     $('voltage').textContent = (res.voltage && res.voltage > 0) ? res.voltage.toFixed(1) + ' V' : '-- V';
     $('activity').textContent = L(`Bağlandı: ${device}`, `Connected: ${device}`);
@@ -6797,7 +7033,7 @@ $('connect').addEventListener('click', async () => {
     state.hasMsCan = !!res.hasMsCan;
     state.msCanMuxed = !!res.msCanMuxed;
     state.readOnlyReason = res.readOnlyReason || '';
-    syncReadOnlyUi(!!res.readOnlySession, !!res.readOnlySession && res.readOnlyReason === 'PJB_0x4F_MS_CAN');
+    syncReadOnlyUi(!!res.readOnlySession, !!(res.hardwareReadOnlyLatched || res.pjb0x4f || (res.readOnlySession && res.readOnlyReason === 'PJB_0x4F_MS_CAN')));
     $('connLed').classList.add('on');
     $('voltage').textContent = (res.voltage && res.voltage > 0) ? res.voltage.toFixed(1) + ' V' : '-- V';
     $('activity').textContent = res.message || `Connected: ${device} · Ready for diagnosis.`;
@@ -6856,8 +7092,7 @@ $('scan').addEventListener('click', async () => {
         m.dtcCount = '--';
       }
     });
-    renderModulesTable();
-    if (typeof applySblVehicleTargetFilter === 'function') applySblVehicleTargetFilter();
+    if (typeof applyVehicleProfileToAllTabs === 'function') applyVehicleProfileToAllTabs();
 
     state.dtcs = res.dtcs || [];
     if (state.dtcs.length > 0) {
@@ -7020,6 +7255,10 @@ async function autoDetectVehicle(notify = true) {
     state.autoDetect = res;
     if (typeof res.hasMsCan === 'boolean') state.hasMsCan = res.hasMsCan;
     if (typeof res.msCanMuxed === 'boolean') state.msCanMuxed = res.msCanMuxed;
+    if (res.readOnlyReason) state.readOnlyReason = res.readOnlyReason;
+    if (res.pjb0x4f || res.hardwareReadOnlyLatched) {
+      syncReadOnlyUi(true, true);
+    }
     updateCfeVehicleBanner();
     decodeVinUi(res.vin);
     
@@ -7036,22 +7275,23 @@ async function autoDetectVehicle(notify = true) {
       else profSel.value = (res.fuel === 'Diesel' ? 'p2_d5' : 'p2_petrol');
     }
 
-    // Update Hardware Badge
+    // Update Hardware Badge (including detected ECM & CEM brain families)
     const badge = $('detectedHardwareBadge');
     if (badge) {
       badge.style.display = 'inline-block';
-      badge.innerHTML = `🚗 <strong>${escapeHtml(res.model)} (${escapeHtml(res.year)})</strong> | ${escapeHtml(res.engineType)} | EPB: ${res.hasEPB ? L('✅ Var', '✅ Yes') : L('❌ Yok', '❌ No')} | DPF: ${res.hasDPF ? L('✅ Var', '✅ Yes') : L('❌ Yok', '❌ No')} | AWD: ${res.hasAWD ? L('✅ Var', '✅ Yes') : '❌ FWD'}`;
+      const brainBits = [];
+      if (res.ecmFamily) brainBits.push(`ECM: ${escapeHtml(res.ecmFamily)}`);
+      if (res.cemFamily) brainBits.push(`CEM: ${escapeHtml(res.cemFamily)}`);
+      const brainStr = brainBits.length ? ` | ${brainBits.join(' · ')}` : '';
+      badge.innerHTML = `🚗 <strong>${escapeHtml(res.model)} (${escapeHtml(res.year)})</strong> | ${escapeHtml(res.engineType)}${brainStr} | EPB: ${res.hasEPB ? L('✅ Var', '✅ Yes') : L('❌ Yok', '❌ No')} | DPF: ${res.hasDPF ? L('✅ Var', '✅ Yes') : L('❌ Yok', '❌ No')} | AWD: ${res.hasAWD ? L('✅ Var', '✅ Yes') : '❌ FWD'}`;
     }
 
     if (res.cemPartNumber && $('cemHardwareBadge')) {
       $('cemHardwareBadge').textContent = `CEM ${escapeHtml(res.platform || '')} #${res.cemPartNumber} · Shuffle ${res.shuffleOrder ?? 0}`;
     }
 
-    // Update table locks & coding list immediately
-    updateServiceTabConstraints();
-    renderModulesTable();
-    renderHiddenFeatures();
-    if (typeof applySblVehicleTargetFilter === 'function') applySblVehicleTargetFilter();
+    // Apply unified vehicle brain & unit profile across all 6 tabs
+    applyVehicleProfileToAllTabs();
 
     logTo('serviceLog', `✅ AUTO-DETECT COMPLETE: ${res.model} (${res.platform}) | VIN: ${res.vin} | ${res.engineType} | EPB: ${res.hasEPB ? 'YES' : 'NO'} | DPF: ${res.hasDPF ? 'YES' : 'NO'}`);
     $('activity').textContent = L(`Tespit Edildi: ${res.model} [${res.vin}]`, `Detected: ${res.model} [${res.vin}]`);
@@ -7078,15 +7318,18 @@ async function decodeVinUi(vinOverride) {
   const res = await apiCall('decode_vin', { vin });
   if (res && res.valid && res.matched) {
     state.decodedVin = res;
-    if (typeof applySblVehicleTargetFilter === 'function') applySblVehicleTargetFilter();
     badge.style.display = 'block';
     badge.textContent = `🚗 ${res.summary || `${res.model} · ${res.modelYear}`}${res.bodyStyle ? ` · ${res.bodyStyle}` : ''}${res.chassisNo ? ` · #${res.chassisNo}` : ''}`;
     const profSel = $('serviceProfile');
     if (profSel && res.model) {
       const mUpper = res.model.toUpperCase();
       const opt = Array.from(profSel.options).find(o => o.textContent.toUpperCase().includes(mUpper));
-      if (opt) profSel.value = opt.value;
+      if (opt) {
+        profSel.value = opt.value;
+        if (typeof loadServiceReference === 'function') loadServiceReference();
+      }
     }
+    if (typeof applyVehicleProfileToAllTabs === 'function') applyVehicleProfileToAllTabs();
   } else if (res && res.valid) {
     badge.style.display = 'block';
     badge.textContent = `🚗 ${res.vin} (${lang === 'tr' ? 'Model eşleşmesi bulunamadı' : 'No model match found'})`;
@@ -7251,7 +7494,7 @@ function applyP1CodingPayloadToUi(res) {
     state.liveCodingReadVerified = (res.source === 'cem_ecu');
     if (res.readOnlySession) {
       state.readOnlyReason = res.readOnlyReason || '';
-      syncReadOnlyUi(true, res.readOnlyReason === 'PJB_0x4F_MS_CAN');
+      syncReadOnlyUi(true, !!(res.pjb0x4f || res.hardwareReadOnlyLatched || res.readOnlyReason === 'PJB_0x4F_MS_CAN' || state.hardwareReadOnlyLatched));
     }
     if (typeof applySblVehicleTargetFilter === 'function') applySblVehicleTargetFilter();
     if (res.source === 'cem_ecu') p1SourceLabel = p1LiveReadOnly ? L('Canlı PJB 0x4F (MS-CAN · Salt-Okunur)', 'Live PJB 0x4F (MS-CAN · Read-Only)') : L('Canlı CEM 0x50', 'Live CEM 0x50');
@@ -7383,22 +7626,24 @@ if ($('loadExternalCemBtn') && $('cemExternalFileInput')) {
     readExternalFileBytes(file, bytes => window.loadExternalCemBytes(bytes, file.name));
   });
 }
-if ($('p1RawCard')) {
-  const card = $('p1RawCard');
-  card.addEventListener('dragover', e => {
-    if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files')) {
-      e.preventDefault();
-      card.style.boxShadow = 'inset 0 0 0 2px #0284c7';
-    }
-  });
-  card.addEventListener('dragleave', () => { card.style.boxShadow = ''; });
-  card.addEventListener('drop', e => {
-    if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      e.preventDefault();
-      card.style.boxShadow = '';
-      const file = e.dataTransfer.files[0];
-      readExternalFileBytes(file, bytes => window.loadExternalCemBytes(bytes, file.name));
-    }
+if ($('p1RawCard') || $('coding')) {
+  const dropTargets = [$('p1RawCard'), $('coding')].filter(Boolean);
+  dropTargets.forEach(dropEl => {
+    dropEl.addEventListener('dragover', e => {
+      if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files')) {
+        e.preventDefault();
+        dropEl.style.boxShadow = 'inset 0 0 0 2px #0284c7';
+      }
+    });
+    dropEl.addEventListener('dragleave', () => { dropEl.style.boxShadow = ''; });
+    dropEl.addEventListener('drop', e => {
+      if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+        e.preventDefault();
+        dropTargets.forEach(t => { t.style.boxShadow = ''; });
+        const file = e.dataTransfer.files[0];
+        readExternalFileBytes(file, bytes => window.loadExternalCemBytes(bytes, file.name));
+      }
+    });
   });
 }
 
@@ -8218,7 +8463,7 @@ $('exportReportBtn').addEventListener('click', () => {
   </head><body>
   <h2>Volvo PassThru CEM · Vehicle Health Report</h2>
   <p><strong>Generated:</strong> ${escapeHtml(dateStr)} · <strong>Interface:</strong> ${escapeHtml(vci)} · <strong>Platform:</strong> ${escapeHtml(profile)}</p>
-  <p><strong>Software:</strong> Volvo PassThru CEM v2.30.06 (GPL-3.0) by <a href="https://kaanyildirim.com/" target="_blank" rel="noopener">Kaan Yıldırım</a> · <a href="https://github.com/AyemKaan/volvo-passthru-cem" target="_blank" rel="noopener">GitHub</a></p>
+  <p><strong>Software:</strong> Volvo PassThru CEM v2.30.07 (GPL-3.0) by <a href="https://kaanyildirim.com/" target="_blank" rel="noopener">Kaan Yıldırım</a> · <a href="https://github.com/AyemKaan/volvo-passthru-cem" target="_blank" rel="noopener">GitHub</a></p>
   <h3>1. Control Units Status</h3>
   <table><tr><th>Module</th><th>Bus</th><th>Address</th><th>Status</th><th>DTCs</th></tr>`;
   volvoModulesCatalog.forEach(m => {
@@ -8234,7 +8479,7 @@ $('exportReportBtn').addEventListener('click', () => {
   } else {
     reportHtml += `<p>No trouble codes present.</p>`;
   }
-  reportHtml += `<div class="rep-foot">Volvo PassThru CEM v2.30.06 (GPL-3.0) · by <a href="https://kaanyildirim.com/" target="_blank" rel="noopener">Kaan Yıldırım</a> · <a href="https://kaanyildirim.com/" target="_blank" rel="noopener">kaanyildirim.com</a> · <a href="https://github.com/AyemKaan/volvo-passthru-cem" target="_blank" rel="noopener">https://github.com/AyemKaan/volvo-passthru-cem</a></div></body></html>`;
+  reportHtml += `<div class="rep-foot">Volvo PassThru CEM v2.30.07 (GPL-3.0) · by <a href="https://kaanyildirim.com/" target="_blank" rel="noopener">Kaan Yıldırım</a> · <a href="https://kaanyildirim.com/" target="_blank" rel="noopener">kaanyildirim.com</a> · <a href="https://github.com/AyemKaan/volvo-passthru-cem" target="_blank" rel="noopener">https://github.com/AyemKaan/volvo-passthru-cem</a></div></body></html>`;
 
   const blob = new Blob([reportHtml], { type: 'text/html' });
   const url = URL.createObjectURL(blob);
@@ -8359,7 +8604,7 @@ function computeCompatibleSblTargetsClient() {
 
   const ad = state.autoDetect;
   const dv = state.decodedVin;
-  const pjb0x4f = (state.readOnlyReason === 'PJB_0x4F_MS_CAN') || !!(ad && ad.pjb0x4f);
+  const pjb0x4f = !!(state.hardwareReadOnlyLatched || state.readOnlyReason === 'PJB_0x4F_MS_CAN' || (ad && (ad.pjb0x4f || ad.hardwareReadOnlyLatched)));
   const hasDualMsCan = state.connected ? (!!state.hasMsCan && !state.msCanMuxed) : true;
   const hasScan = state.scannedModules instanceof Set;
   const trmFromScan = hasScan && state.scannedModules.has('TRM');
@@ -9565,18 +9810,13 @@ if ($('vinInput')) $('vinInput').addEventListener('input', () => {
   if ($('vinInput').value.trim().length === 17) decodeVinUi();
 });
 $('profileSelect').addEventListener('change', () => {
-  renderHiddenFeatures();
-  renderModulesTable();
-  updateServiceTabConstraints();
-  if (typeof applySblVehicleTargetFilter === 'function') applySblVehicleTargetFilter();
+  applyVehicleProfileToAllTabs();
 });
-renderMetricsTable();
-renderActuatorsTable();
+applyVehicleProfileToAllTabs();
 refreshDevices();
 refreshCemCrackerPorts();
-applySblVehicleTargetFilter();
 window.refreshSblBackups();
-console.info('%cVolvo PassThru CEM v2.30.06%c by Kaan Yıldırım · https://kaanyildirim.com/ · https://github.com/AyemKaan/volvo-passthru-cem', 'background:#0284c7;color:#fff;padding:2px 6px;border-radius:3px;font-weight:700', 'color:#0f172a;font-weight:600');
+console.info('%cVolvo PassThru CEM v2.30.07%c by Kaan Yıldırım · https://kaanyildirim.com/ · https://github.com/AyemKaan/volvo-passthru-cem', 'background:#0284c7;color:#fff;padding:2px 6px;border-radius:3px;font-weight:700', 'color:#0f172a;font-weight:600');
 </script>
 </body>
 </html>

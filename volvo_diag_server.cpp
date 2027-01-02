@@ -1,5 +1,5 @@
 // ============================================================================
-// Volvo PassThru CEM v2.30.06 · Full 6-Tab Open Source J2534 Suite (GPL-3.0)
+// Volvo PassThru CEM v2.30.07 · Full 6-Tab Open Source J2534 Suite (GPL-3.0)
 // Author  : Kaan Yıldırım (Ayem Kaan Yildirim)
 // Website : https://kaanyildirim.com/
 // GitHub  : https://github.com/AyemKaan
@@ -243,6 +243,7 @@ struct J2534Interface {
     bool isSimulator = false;
     bool readOnlySession = false;
     bool hardwareReadOnlyLatched = false;
+    bool pjb0x4fDetected = false;
     std::string readOnlyReason = "";
     std::string deviceName = "";
 };
@@ -261,6 +262,7 @@ static void LatchReadOnlySession_Locked(const std::string& reason) {
         g_vci.readOnlyReason = reason;
     }
     if (reason == "PJB_0x4F_MS_CAN") {
+        g_vci.pjb0x4fDetected = true;
         g_vci.hardwareReadOnlyLatched = true;
     }
     // Stop any active periodic/relay transmissions immediately when read-only latches
@@ -1126,16 +1128,16 @@ static double CalculateBoostBarFromMapBaro(double mapKpa, double baroKpa) {
 static void DecodeVolvoVinInfo(const std::string& vin, std::string& model, std::string& platform,
                                std::string& engineType, std::string& fuel, int& cylinders,
                                bool& hasEPB, bool& hasDPF, bool& hasAWD, bool& hasBMS, int& year) {
-    model = "Volvo V50";
-    platform = "P1";
-    engineType = "1.6D Turbo Diesel (D4164T)";
-    fuel = "Diesel";
-    cylinders = 4;
+    model = "Volvo (Unknown Model)";
+    platform = "UNKNOWN";
+    engineType = "Unknown Engine";
+    fuel = "Unknown";
+    cylinders = 0;
     hasEPB = false;
-    hasDPF = true;
+    hasDPF = false;
     hasAWD = false;
     hasBMS = false;
-    year = 2010;
+    year = 0;
 
     if (vin.length() >= 10) {
         std::string series = vin.substr(3, 2);
@@ -1186,20 +1188,28 @@ static void DecodeVolvoVinInfo(const std::string& vin, std::string& model, std::
         }
 
         std::string eng = vin.substr(5, 2);
-        if (eng == "76" || eng == "84") {
-            engineType = (eng == "76") ? "1.6D Turbo Diesel (D4164T)" : "1.6 DRIVe / D2 (D4162T)";
-            fuel = "Diesel"; cylinders = 4; hasDPF = true;
-        } else if (eng == "75" || eng == "80") {
-            engineType = "2.0D Turbo Diesel (D4204T)"; fuel = "Diesel"; cylinders = 4; hasDPF = true;
-        } else if (eng == "69" || eng == "71" || eng == "77" || eng == "79") {
-            engineType = "2.4 D5 Turbo Diesel"; fuel = "Diesel"; cylinders = 5; hasDPF = (year >= 2006);
-        } else if (eng == "68" || eng == "67") {
-            engineType = "2.5T / T5 Turbo Petrol"; fuel = "Petrol"; cylinders = 5; hasDPF = false;
-        } else if (eng == "38" || eng == "43" || eng == "20" || eng == "21") {
-            engineType = "1.6i / 1.8i / 2.0i Petrol"; fuel = "Petrol"; cylinders = 4; hasDPF = false;
+        if (eng == "76") {
+            engineType = "1.6D Turbo Diesel (D4164T)"; fuel = "Diesel"; cylinders = 4; hasDPF = true;
+        } else if (eng == "84") {
+            engineType = "1.6 DRIVe / D2 Turbo Diesel (D4162T)"; fuel = "Diesel"; cylinders = 4; hasDPF = true;
+        } else if (eng == "75") {
+            engineType = "2.0D 4-Cyl Turbo Diesel (D4204T)"; fuel = "Diesel"; cylinders = 4; hasDPF = true;
+        } else if (eng == "69" || eng == "70" || eng == "71" || eng == "72" || eng == "77" || eng == "79" || eng == "80" || eng == "82" || eng == "87") {
+            engineType = "2.4D 5-Cyl Turbo Diesel (D5244T / D5)"; fuel = "Diesel"; cylinders = 5; hasDPF = (year == 0 || year >= 2006);
+        } else if (eng == "38" || eng == "39" || eng == "61" || eng == "64" || eng == "65" || eng == "66") {
+            engineType = "2.4i 5-Cyl Petrol (B5244S)"; fuel = "Petrol"; cylinders = 5; hasDPF = false;
+        } else if (eng == "56" || eng == "59" || eng == "67") {
+            engineType = "2.5T / T5 5-Cyl Turbo Petrol (B5254T)"; fuel = "Petrol"; cylinders = 5; hasDPF = false;
+        } else if (eng == "08" || eng == "20" || eng == "21" || eng == "40" || eng == "43" || eng == "47" || eng == "48" || eng == "49") {
+            engineType = "1.6i / 1.8i / 2.0i 4-Cyl Petrol"; fuel = "Petrol"; cylinders = 4; hasDPF = false;
+        } else if (eng == "96" || eng == "98" || eng == "99") {
+            engineType = "3.0T / 3.2i 6-Cyl Petrol"; fuel = "Petrol"; cylinders = 6; hasDPF = false;
+        } else if (eng == "85") {
+            engineType = "4.4i V8 Petrol (B8444S)"; fuel = "Petrol"; cylinders = 8; hasDPF = false;
         }
     }
 }
+
 
 static std::string DecodeVolvoBcdPartNumber(const std::vector<uint8_t>& buf, size_t bcdOff, size_t bcdLen, size_t asciiOff, size_t asciiLen) {
     if (bcdLen == 0 || bcdOff > buf.size() || bcdLen > buf.size() - bcdOff ||
@@ -1851,6 +1861,7 @@ static void DisconnectVci_Locked() {
     g_vci.isSimulator = false;
     g_vci.readOnlySession = false;
     g_vci.hardwareReadOnlyLatched = false;
+    g_vci.pjb0x4fDetected = false;
     g_vci.readOnlyReason.clear();
     ResetObdTelemetryState_Locked();
 }
@@ -1866,6 +1877,7 @@ bool ConnectVci(const std::string& targetInput, const std::string& profileHint, 
 
     std::string target = targetInput;
     bool prevHwRo = g_vci.hardwareReadOnlyLatched;
+    bool prevPjb0x4f = g_vci.pjb0x4fDetected;
     std::string prevRoReason = g_vci.readOnlyReason;
 
     if (g_vci.isConnected) {
@@ -1876,6 +1888,7 @@ bool ConnectVci(const std::string& targetInput, const std::string& profileHint, 
     g_vci.readOnlyReason.clear();
     if (prevHwRo) {
         g_vci.hardwareReadOnlyLatched = true;
+        if (prevPjb0x4f) g_vci.pjb0x4fDetected = true;
         LatchReadOnlySession_Locked(prevRoReason.empty() ? "PJB_0x4F_MS_CAN" : prevRoReason);
     }
     if (forceReadOnly) {
@@ -2095,10 +2108,14 @@ bool ConnectVci(const std::string& targetInput, const std::string& profileHint, 
 
 // Forward declaration for SHA-256 integrity check on embedded UI payload
 static std::string Sha256Hex(const uint8_t* data, size_t len);
+static bool g_useExternalDevUi = false;
+static bool g_warnedStaleExternalUi = false;
 
-// Load HTML File (uses embedded RCDATA 201 when standalone, with optional local index.html override)
+// Load HTML File (prefers embedded RCDATA 201 by default; pass --dev-ui to load external index.html next to exe)
 std::string LoadHtmlFile() {
     std::string html;
+    std::string externalCandidate;
+    bool externalExists = false;
     char exePath[MAX_PATH] = {0};
     if (GetModuleFileNameA(NULL, exePath, MAX_PATH) > 0) {
         std::string dir(exePath);
@@ -2107,13 +2124,25 @@ std::string LoadHtmlFile() {
             std::string candidate = dir.substr(0, slash + 1) + "index.html";
             DWORD attr = GetFileAttributesA(candidate.c_str());
             if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY) && !(attr & FILE_ATTRIBUTE_REPARSE_POINT)) {
-                std::ifstream fExe(candidate, std::ios::binary);
-                if (fExe.is_open()) {
-                    std::ostringstream ss;
-                    ss << fExe.rdbuf();
-                    html = ss.str();
-                }
+                externalCandidate = candidate;
+                externalExists = true;
             }
+        }
+    }
+    auto tryReadExternal = [&]() {
+        if (!externalExists) return;
+        std::ifstream fExe(externalCandidate, std::ios::binary);
+        if (fExe.is_open()) {
+            std::ostringstream ss;
+            ss << fExe.rdbuf();
+            html = ss.str();
+        }
+    };
+    if (g_useExternalDevUi && externalExists) {
+        tryReadExternal();
+        if (!html.empty() && !g_warnedStaleExternalUi) {
+            g_warnedStaleExternalUi = true;
+            std::cout << "[UI] Using external index.html (--dev-ui).\n";
         }
     }
     if (html.empty()) {
@@ -2129,8 +2158,15 @@ std::string LoadHtmlFile() {
             }
         }
     }
+    if (!html.empty() && !g_useExternalDevUi && externalExists && !g_warnedStaleExternalUi) {
+        g_warnedStaleExternalUi = true;
+        std::cout << "[UI] Notice: External index.html next to executable was ignored so the matching embedded UI is served. Pass --dev-ui to load external index.html.\n";
+    }
+    if (html.empty() && externalExists) {
+        tryReadExternal();
+    }
     if (html.empty()) {
-        return "<html><body><h2>Volvo PassThru CEM v2.30.06</h2><p>Embedded UI resource missing. Place <code>index.html</code> next to <code>volvo_diag_server.exe</code>.</p><p>by <a href=\"https://kaanyildirim.com/\">Kaan Yıldırım</a> · <a href=\"https://github.com/AyemKaan/volvo-passthru-cem\">https://github.com/AyemKaan/volvo-passthru-cem</a> (GNU GPL-3.0)</p></body></html>";
+        return "<html><body><h2>Volvo PassThru CEM v2.30.07</h2><p>Embedded UI resource missing. Place <code>index.html</code> next to <code>volvo_diag_server.exe</code>.</p><p>by <a href=\"https://kaanyildirim.com/\">Kaan Yıldırım</a> · <a href=\"https://github.com/AyemKaan/volvo-passthru-cem\">https://github.com/AyemKaan/volvo-passthru-cem</a> (GNU GPL-3.0)</p></body></html>";
     }
     const std::string metaAttrPlaceholder = "content=\"__VOLVO_CSRF_TOKEN__\"";
     size_t tp = html.find(metaAttrPlaceholder);
@@ -5751,8 +5787,257 @@ static DecodedVinInfo DecodeVolvoVin(const std::string& rawVin) {
     return info;
 }
 
+static void RefineEngineInfoFromDecodedCodes(const std::vector<std::string>& engines,
+                                             int year,
+                                             std::string& engineType,
+                                             std::string& fuel,
+                                             int& cylinders,
+                                             bool& hasDPF) {
+    if (engines.empty()) return;
+    std::string primary = engines[0];
+    for (char& c : primary) c = (char)std::toupper((unsigned char)c);
+
+    std::string joinedCodes;
+    for (size_t i = 0; i < engines.size(); i++) {
+        if (i) joinedCodes += "/";
+        joinedCodes += engines[i];
+    }
+
+    if (primary.size() >= 4 && (primary[0] == 'D' || primary[0] == 'B') &&
+        std::isdigit((unsigned char)primary[1]) &&
+        std::isdigit((unsigned char)primary[2]) &&
+        std::isdigit((unsigned char)primary[3])) {
+        int cyl = primary[1] - '0';
+        if (cyl == 3 || cyl == 4 || cyl == 5 || cyl == 6 || cyl == 8) {
+            bool isDiesel = (primary[0] == 'D');
+            bool isTurbo = (primary.size() >= 6 && primary.find('T', 4) != std::string::npos);
+
+            std::string disp;
+            disp.push_back(primary[2]);
+            disp.push_back('.');
+            disp.push_back(primary[3]);
+
+            fuel = isDiesel ? "Diesel" : "Petrol";
+            cylinders = cyl;
+            hasDPF = isDiesel && (year == 0 || year >= 2005);
+
+            std::ostringstream es;
+            es << disp << (isDiesel ? "D " : (isTurbo ? "T " : "i "))
+               << cyl << "-Cyl "
+               << (isTurbo ? "Turbo " : "")
+               << (isDiesel ? "Diesel" : "Petrol")
+               << " (" << joinedCodes << ")";
+            engineType = es.str();
+            return;
+        }
+    }
+
+    if (primary == "D82PHEV" || primary == "D87PHEV") {
+        fuel = "Diesel";
+        cylinders = 5;
+        hasDPF = true;
+        engineType = "2.4D 5-Cyl Plug-in Hybrid Diesel (" + joinedCodes + ")";
+    } else if (primary.rfind("E400V", 0) == 0) {
+        fuel = "Electric";
+        cylinders = 0;
+        hasDPF = false;
+        engineType = "Electric Drive (" + joinedCodes + ")";
+    } else if (primary.rfind("GB5252S", 0) == 0) {
+        fuel = "Petrol";
+        cylinders = 5;
+        hasDPF = false;
+        engineType = "2.5i 5-Cyl Petrol/Bi-Fuel (" + joinedCodes + ")";
+    } else if (!primary.empty() && primary[0] == 'D') {
+        fuel = "Diesel";
+        hasDPF = (year >= 2005);
+        engineType = "Diesel (" + joinedCodes + ")";
+    } else if (!primary.empty() && primary[0] == 'B') {
+        fuel = "Petrol";
+        hasDPF = false;
+        engineType = "Petrol (" + joinedCodes + ")";
+    }
+}
+
+struct VehicleBrainProfile {
+    std::string ecmFamily;
+    std::string cemFamily;
+    bool hasTurbo = false;
+    bool hasAutoTrans = false;
+    bool hasManualOnly = false;
+    bool hasAdm = false;
+};
+
+static VehicleBrainProfile ResolveVehicleBrainProfile(const std::string& platform,
+                                                      int year,
+                                                      const std::string& fuel,
+                                                      const std::string& engineCode,
+                                                      const std::string& engineType,
+                                                      const std::vector<std::string>& transmissions,
+                                                      const std::string& cemHw,
+                                                      const std::string& ecmHw,
+                                                      bool pjb0x4f) {
+    VehicleBrainProfile bp;
+    auto toUpper = [](std::string s) {
+        for (char& c : s) c = (char)std::toupper((unsigned char)c);
+        return s;
+    };
+    const std::string platU = toUpper(platform);
+    const std::string engU = toUpper(engineCode + " " + engineType + " " + ecmHw);
+    const std::string cemU = toUpper(cemHw);
+    const std::string fuelU = toUpper(fuel);
+
+    auto has = [&](const char* tok) { return engU.find(tok) != std::string::npos; };
+
+    // ECM brain family classification
+    if (has("D4164T") || has("31211076")) {
+        bp.ecmFamily = "Bosch EDC16C34 (MPC562 · 1.6D)";
+        bp.hasTurbo = true;
+        bp.hasAdm = (platU == "P1");
+    } else if (has("D4162T")) {
+        bp.ecmFamily = "Continental SID807 (1.6D D2)";
+        bp.hasTurbo = true;
+        bp.hasAdm = (platU == "P1" && year > 0 && year <= 2011);
+    } else if (has("D4204T5") || has("D4204T14")) {
+        bp.ecmFamily = "Denso VEA (2.0D 4-Cyl)";
+        bp.hasTurbo = true;
+        bp.hasAdm = false;
+    } else if (has("D4204T")) {
+        bp.ecmFamily = "Siemens SID803 / SID803A (2.0D 4-Cyl)";
+        bp.hasTurbo = true;
+        bp.hasAdm = (platU == "P1");
+    } else if (has("D5204T")) {
+        bp.ecmFamily = "Bosch EDC17CP22 / CP48 (2.0D 5-Cyl D3/D4)";
+        bp.hasTurbo = true;
+        bp.hasAdm = false;
+    } else if (has("D82PHEV") || has("D87PHEV")) {
+        bp.ecmFamily = "Bosch EDC17 + IEM (2.4D PHEV)";
+        bp.hasTurbo = true;
+        bp.hasAdm = false;
+    } else if (has("D5244T")) {
+        bool isEdc17 = (platU == "P3") ||
+                       (year >= 2010 && (has("T10") || has("T11") || has("T15") || has("T17") || has("T23")));
+        bp.ecmFamily = isEdc17 ? "Bosch EDC17CP22 / CP48 (2.4D 5-Cyl D5)" : "Bosch EDC16C31 (MPC562 · 2.4D 5-Cyl D5)";
+        bp.hasTurbo = true;
+        bp.hasAdm = false;
+    } else if (has("B5254T") || has("B5204T") || has("B5234T")) {
+        bp.ecmFamily = "Bosch ME9.0 / ME7 (5-Cyl Turbo Petrol)";
+        bp.hasTurbo = true;
+        bp.hasAdm = false;
+    } else if (has("B5244S")) {
+        bp.ecmFamily = "Denso HP.2 / MB279700 (2.4i 5-Cyl Petrol)";
+        bp.hasTurbo = false;
+        bp.hasAdm = false;
+    } else if (has("B4164S") || has("B4184S") || has("B4204S")) {
+        bp.ecmFamily = "Ford SIM28 / SIM29 / ESU-411 (4-Cyl Petrol)";
+        bp.hasTurbo = false;
+        bp.hasAdm = false;
+    } else if (has("B4204T") || has("B4164T")) {
+        bp.ecmFamily = "Bosch MED17 / Denso VEA (4-Cyl Turbo Petrol)";
+        bp.hasTurbo = true;
+        bp.hasAdm = false;
+    } else if (has("B6304T") || has("B6284T")) {
+        bp.ecmFamily = "Bosch ME9.0 / MED17 (6-Cyl Turbo Petrol)";
+        bp.hasTurbo = true;
+        bp.hasAdm = false;
+    } else if (has("B6324S")) {
+        bp.ecmFamily = "Denso (3.2i 6-Cyl Petrol)";
+        bp.hasTurbo = false;
+        bp.hasAdm = false;
+    } else if (has("B8444S")) {
+        bp.ecmFamily = "Denso V8 (4.4i 8-Cyl Petrol)";
+        bp.hasTurbo = false;
+        bp.hasAdm = false;
+    } else if (has("E400V")) {
+        bp.ecmFamily = "EV Traction Inverter (Electric)";
+        bp.hasTurbo = false;
+        bp.hasAdm = false;
+    } else if (fuelU == "DIESEL") {
+        bp.ecmFamily = "Diesel ECM";
+        bp.hasTurbo = true;
+    } else if (fuelU == "ELECTRIC") {
+        bp.ecmFamily = "EV Traction Inverter";
+        bp.hasTurbo = false;
+    } else if (engU.find("TURBO") != std::string::npos) {
+        bp.ecmFamily = "Turbo Petrol ECM";
+        bp.hasTurbo = true;
+    } else if (fuelU == "PETROL") {
+        bp.ecmFamily = "Petrol ECM";
+        bp.hasTurbo = false;
+    } else {
+        bp.ecmFamily = "Unknown ECM";
+        bp.hasTurbo = true;
+    }
+
+    // CEM / PJB brain family classification
+    bool isEarlyP1Hw = (cemU.find("8690719") != std::string::npos ||
+                        cemU.find("8690720") != std::string::npos ||
+                        cemU.find("8690721") != std::string::npos ||
+                        cemU.find("8690722") != std::string::npos ||
+                        cemU.find("30728906") != std::string::npos ||
+                        cemU.find("30765015") != std::string::npos ||
+                        cemU.find("30765471") != std::string::npos);
+    if (pjb0x4f || cemU.find("31327215") != std::string::npos) {
+        bp.cemFamily = "P1 PJB 0x4F (MY2011-2012 · MC9S12XDT384 · Read-Only)";
+    } else if (platU == "P3") {
+        bp.cemFamily = "P3 CEM (UDS 0x726 · EUCD)";
+    } else if (platU == "P2") {
+        bp.cemFamily = (year > 0 && year <= 2004)
+            ? "P2 CEM-H (28F400 · K-Line Relay)"
+            : "P2 CEM-L (M32C · D2 0x50)";
+    } else if (platU == "P1") {
+        if (isEarlyP1Hw || (year >= 2004 && year <= 2007)) {
+            bp.cemFamily = "P1 CEM Early (MC9S12DT256/DG256 · Read-Only)";
+        } else {
+            bp.cemFamily = "P1 CEM Dual-MCU (MC9S12XDT256 · HS 0x50 + MS 0x40)";
+        }
+    } else {
+        bp.cemFamily = "Volvo CEM";
+    }
+
+    // Transmission classification (auto vs manual-only)
+    bool hasManual = false;
+    for (const auto& tRaw : transmissions) {
+        std::string t = toUpper(tRaw);
+        if (t.find("AT") != std::string::npos || t.find("AW") != std::string::npos ||
+            t.find("TF-") != std::string::npos || t.find("MPS6") != std::string::npos ||
+            t.find("GM4T") != std::string::npos || t.find("4T65") != std::string::npos ||
+            t.find("TG-81") != std::string::npos || t.find("6DCT") != std::string::npos ||
+            t.find("AUTO") != std::string::npos) {
+            bp.hasAutoTrans = true;
+        }
+        if (t.find("M56") != std::string::npos || t.find("M66") != std::string::npos ||
+            t.find("MT") != std::string::npos || t.find("MMT6") != std::string::npos ||
+            t.find("IB5") != std::string::npos || t.find("MTX75") != std::string::npos ||
+            t.find("B6") != std::string::npos) {
+            hasManual = true;
+        }
+    }
+    bp.hasManualOnly = (hasManual && !bp.hasAutoTrans);
+    return bp;
+}
+
 static std::string BuildVinDecodeResponse(const std::string& body) {
     DecodedVinInfo info = DecodeVolvoVin(GetJsonString(body, "vin"));
+    std::string vinModel, vinPlat, vinEngType, vinFuel;
+    int vinCyl = 0, vinYear = 0;
+    bool vinEpb = false, vinDpf = false, vinAwd = false, vinBms = false;
+    VehicleBrainProfile vinBrain;
+    if (info.matched) {
+        DecodeVolvoVinInfo(info.vin, vinModel, vinPlat, vinEngType, vinFuel, vinCyl, vinEpb, vinDpf, vinAwd, vinBms, vinYear);
+        if (!info.modelYear.empty()) {
+            int parsedYr = std::atoi(info.modelYear.c_str());
+            if (parsedYr >= 1998 && parsedYr <= 2030) vinYear = parsedYr;
+        }
+        std::string joinedEng;
+        for (size_t i = 0; i < info.engines.size(); i++) {
+            if (i) joinedEng += "/";
+            joinedEng += info.engines[i];
+        }
+        if (!info.engines.empty()) {
+            RefineEngineInfoFromDecodedCodes(info.engines, vinYear, vinEngType, vinFuel, vinCyl, vinDpf);
+        }
+        vinBrain = ResolveVehicleBrainProfile(vinPlat, vinYear, vinFuel, joinedEng, vinEngType, info.transmissions, "", "", false);
+    }
     std::ostringstream ss;
     ss << "{\"success\":" << (info.valid ? "true" : "false")
        << ",\"valid\":" << (info.valid ? "true" : "false")
@@ -5765,8 +6050,25 @@ static std::string BuildVinDecodeResponse(const std::string& body) {
        << ",\"chassisNo\":\"" << EscapeJson(info.chassisNo) << "\""
        << ",\"engine\":\"" << EscapeJson(info.engines.empty() ? "" : info.engines[0]) << "\""
        << ",\"transmission\":\"" << EscapeJson(info.transmissions.empty() ? "" : info.transmissions[0]) << "\""
-       << ",\"summary\":\"" << EscapeJson(info.summary) << "\""
-       << ",\"engines\":[";
+       << ",\"summary\":\"" << EscapeJson(info.summary) << "\"";
+    if (info.matched) {
+        ss << ",\"platform\":\"" << EscapeJson(vinPlat) << "\""
+           << ",\"year\":" << vinYear
+           << ",\"engineType\":\"" << EscapeJson(vinEngType) << "\""
+           << ",\"fuel\":\"" << EscapeJson(vinFuel) << "\""
+           << ",\"cylinders\":" << vinCyl
+           << ",\"hasEPB\":" << (vinEpb ? "true" : "false")
+           << ",\"hasDPF\":" << (vinDpf ? "true" : "false")
+           << ",\"hasAWD\":" << (vinAwd ? "true" : "false")
+           << ",\"hasBMS\":" << (vinBms ? "true" : "false")
+           << ",\"ecmFamily\":\"" << EscapeJson(vinBrain.ecmFamily) << "\""
+           << ",\"cemFamily\":\"" << EscapeJson(vinBrain.cemFamily) << "\""
+           << ",\"hasTurbo\":" << (vinBrain.hasTurbo ? "true" : "false")
+           << ",\"hasAutoTrans\":" << (vinBrain.hasAutoTrans ? "true" : "false")
+           << ",\"hasManualOnly\":" << (vinBrain.hasManualOnly ? "true" : "false")
+           << ",\"hasAdm\":" << (vinBrain.hasAdm ? "true" : "false");
+    }
+    ss << ",\"engines\":[";
     for (size_t i = 0; i < info.engines.size(); i++) {
         if (i) ss << ",";
         ss << "\"" << EscapeJson(info.engines[i]) << "\"";
@@ -11495,6 +11797,94 @@ static int RunOfflineSelfTests() {
             "HCS12/X SBL retcode decoder, synthetic PBL tail BCD recovery & verified P1/P2 CEM part table");
     }
 
+
+    // Test 16: Geci79 v2.30.06 fixes (D5204T5 5-cyl engine refinement, unknown engine fallback, PJB 0x4F flag decoupling)
+    {
+        std::string m, p, et, f;
+        int cyl = 0, yr = 0;
+        bool epb = false, dpf = false, awd = false, bms = false;
+        DecodeVolvoVinInfo("YV1MW5851C2650001", m, p, et, f, cyl, epb, dpf, awd, bms, yr);
+        DecodedVinInfo vf = DecodeVolvoVin("YV1MW5851C2650001");
+        if (vf.matched && !vf.engines.empty()) {
+            RefineEngineInfoFromDecodedCodes(vf.engines, yr, et, f, cyl, dpf);
+        }
+        bool d3Ok = (m == "Volvo V50" && p == "P1" && yr == 2012 &&
+                     !vf.engines.empty() && vf.engines[0] == "D5204T5" &&
+                     cyl == 5 && f == "Diesel" && dpf &&
+                     et.find("2.0D") != std::string::npos &&
+                     et.find("D5204T5") != std::string::npos &&
+                     et.find("D4164T") == std::string::npos);
+
+        std::string um, up, uet, uf;
+        int ucyl = 0, uyr = 0;
+        bool uepb = false, udpf = false, uawd = false, ubms = false;
+        DecodeVolvoVinInfo("YV1ZZZZ51C2123456", um, up, uet, uf, ucyl, uepb, udpf, uawd, ubms, uyr);
+        bool unknownOk = (um != "Volvo V50" && up == "UNKNOWN" && uet.find("D4164T") == std::string::npos && ucyl == 0 && uf == "Unknown");
+
+        auto checkEng = [](const std::string& code, const std::string& dispTag, int expCyl, const std::string& expFuel, bool expDpf) -> bool {
+            std::string et, fl;
+            int cy = 0;
+            bool dpfFlag = false;
+            RefineEngineInfoFromDecodedCodes({ code }, 2010, et, fl, cy, dpfFlag);
+            return (et.find(dispTag) != std::string::npos && et.find(code) != std::string::npos &&
+                    cy == expCyl && fl == expFuel && dpfFlag == expDpf);
+        };
+        bool matrixOk =
+            checkEng("D5244T4", "2.4D", 5, "Diesel", true) &&
+            checkEng("D4204T",  "2.0D", 4, "Diesel", true) &&
+            checkEng("B4204S3", "2.0i", 4, "Petrol", false) &&
+            checkEng("B4204T6", "2.0T", 4, "Petrol", false) &&
+            checkEng("B5254T3", "2.5T", 5, "Petrol", false) &&
+            checkEng("B6324S",  "3.2i", 6, "Petrol", false) &&
+            checkEng("B8444S",  "4.4i", 8, "Petrol", false) &&
+            checkEng("D82PHEV", "2.4D", 5, "Diesel", true);
+
+        chk(d3Ok && unknownOk && matrixOk,
+            "All Volvo engines decode accurately (D5204T5, D5244T4, D4204T, B4204S3/T6, B5254T3, B6324S, B8444S, PHEV; zero V50/1.6D fallback)");
+
+        bool pjbDecoupleOk = false;
+        {
+            std::lock_guard<std::mutex> vlk(g_vciMutex);
+            bool savedRo = g_vci.readOnlySession;
+            bool savedHw = g_vci.hardwareReadOnlyLatched;
+            bool savedPjb = g_vci.pjb0x4fDetected;
+            std::string savedReason = g_vci.readOnlyReason;
+            g_vci.readOnlySession = false;
+            g_vci.hardwareReadOnlyLatched = false;
+            g_vci.pjb0x4fDetected = false;
+            g_vci.readOnlyReason.clear();
+
+            LatchReadOnlySession_Locked("USER_REQUESTED_READ_ONLY");
+            LatchReadOnlySession_Locked("PJB_0x4F_MS_CAN");
+            pjbDecoupleOk = (g_vci.readOnlySession &&
+                             g_vci.readOnlyReason == "USER_REQUESTED_READ_ONLY" &&
+                             g_vci.pjb0x4fDetected &&
+                             g_vci.hardwareReadOnlyLatched);
+
+            g_vci.readOnlySession = savedRo;
+            g_vci.hardwareReadOnlyLatched = savedHw;
+            g_vci.pjb0x4fDetected = savedPjb;
+            g_vci.readOnlyReason = savedReason;
+        }
+        chk(pjbDecoupleOk,
+            "PJB 0x4F hardware flag stays independent of USER_REQUESTED_READ_ONLY session reason");
+
+        auto bp1 = ResolveVehicleBrainProfile("P1", 2010, "Diesel", "D4164T", "1.6D Turbo Diesel", { "MTX75" }, "000031254749", "000031211076", false);
+        auto bp2 = ResolveVehicleBrainProfile("P1", 2012, "Diesel", "D5204T5", "2.0D 5-Cyl Turbo Diesel", { "M66" }, "000031327215", "", true);
+        auto bp3 = ResolveVehicleBrainProfile("P2", 2007, "Diesel", "D5244T4", "2.4D 5-Cyl Turbo Diesel", { "TF-80SC" }, "000030728356", "000030788459", false);
+        auto bp4 = ResolveVehicleBrainProfile("P1", 2008, "Petrol", "B4204S3", "2.0i 4-Cyl Petrol", { "IB5" }, "000030765471", "", false);
+        bool brainOk =
+            bp1.ecmFamily.find("EDC16C34") != std::string::npos && bp1.cemFamily.find("Dual-MCU") != std::string::npos &&
+            bp1.hasTurbo && bp1.hasAdm && bp1.hasManualOnly &&
+            bp2.ecmFamily.find("EDC17CP22") != std::string::npos && bp2.cemFamily.find("PJB 0x4F") != std::string::npos &&
+            bp2.hasTurbo && !bp2.hasAdm && bp2.hasManualOnly &&
+            bp3.ecmFamily.find("EDC16C31") != std::string::npos && bp3.cemFamily.find("P2 CEM-L") != std::string::npos &&
+            bp3.hasAutoTrans && !bp3.hasManualOnly &&
+            bp4.ecmFamily.find("SIM28") != std::string::npos && !bp4.hasTurbo && !bp4.hasAdm;
+        chk(brainOk,
+            "ResolveVehicleBrainProfile classifies P1 EDC16C34/Dual-MCU, MY12 D5204T5/PJB 0x4F, P2 D5/EDC16C31 & 2.0i SIM28");
+    }
+
     std::cout << (failures == 0 ? "ALL_SELFTESTS_PASSED\n" : "SELFTEST_FAILURES_DETECTED\n");
     return (failures == 0) ? 0 : 1;
 }
@@ -11586,6 +11976,7 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
         }
         jsonResp = "{\"success\":true,\"readOnlySession\":" + std::string(g_vci.readOnlySession ? "true" : "false") +
                    ",\"hardwareReadOnlyLatched\":" + std::string(g_vci.hardwareReadOnlyLatched ? "true" : "false") +
+                   ",\"pjb0x4f\":" + std::string(g_vci.pjb0x4fDetected ? "true" : "false") +
                    ",\"readOnlyReason\":\"" + EscapeJson(g_vci.readOnlyReason) + "\"}";
     }
     else if (endpoint == "/api/disconnect") {
@@ -11683,7 +12074,7 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
             snapVin = g_car.vin;
         }
 
-        bool snapHasMs = false, snapMsMuxed = false, snapHasK = false, snapKeepAlive = false, snapP2Relay = false, snapRoSession = false;
+        bool snapHasMs = false, snapMsMuxed = false, snapHasK = false, snapKeepAlive = false, snapP2Relay = false, snapRoSession = false, snapHwRo = false, snapPjb0x4f = false;
         std::string snapRoReason;
         {
             std::lock_guard<std::mutex> vlk(g_vciMutex);
@@ -11693,6 +12084,8 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
             snapKeepAlive = g_vci.keepAliveActive;
             snapP2Relay = g_vci.p2RelayActive;
             snapRoSession = g_vci.readOnlySession;
+            snapHwRo = g_vci.hardwareReadOnlyLatched;
+            snapPjb0x4f = g_vci.pjb0x4fDetected;
             snapRoReason = g_vci.readOnlyReason;
         }
         std::string protoMode = (snapPlat == "P3") ? "UDS (ISO 15765) + OBD-II" : "Volvo D2-on-CAN (0x000FFFFE) + UDS + OBD-II";
@@ -11706,6 +12099,8 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
            << ",\"keepAliveActive\":" << (snapKeepAlive ? "true" : "false")
            << ",\"p2RelayActive\":" << (snapP2Relay ? "true" : "false")
            << ",\"readOnlySession\":" << (snapRoSession ? "true" : "false")
+           << ",\"hardwareReadOnlyLatched\":" << (snapHwRo ? "true" : "false")
+           << ",\"pjb0x4f\":" << (snapPjb0x4f ? "true" : "false")
            << ",\"readOnlyReason\":\"" << EscapeJson(snapRoReason) << "\""
            << ",\"protocolMode\":\"" << EscapeJson(protoMode) << "\""
            << ",\"platform\":\"" << EscapeJson(snapPlat) << "\""
@@ -12593,6 +12988,9 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
             std::string engineCode;
             DecodedVinInfo vFull = DecodeVolvoVin(vin);
             if (vFull.matched) {
+                if (platform == "UNKNOWN" && !vFull.model.empty()) {
+                    model = "Volvo " + vFull.model;
+                }
                 if (!vFull.modelYear.empty()) {
                     int parsedYr = std::atoi(vFull.modelYear.c_str());
                     if (parsedYr >= 1998 && parsedYr <= 2030) year = parsedYr;
@@ -12600,6 +12998,9 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
                 for (size_t i = 0; i < vFull.engines.size(); i++) {
                     if (i) engineCode += "/";
                     engineCode += vFull.engines[i];
+                }
+                if (!vFull.engines.empty()) {
+                    RefineEngineInfoFromDecodedCodes(vFull.engines, year, engineType, fuel, cylinders, hasDPF);
                 }
             }
             {
@@ -12609,13 +13010,18 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
 
             // Lightweight read-only D2 presence probe for accurate Tab 6 SBL target filtering
             bool hasMsCan = false, msCanMuxed = false, pjb0x4f = false;
+            bool roSession = false, hwRoLatched = false;
+            std::string roReason;
             std::string cemHw, ecmHw;
             int cemState = -1, ecmState = -1, dimState = -1, trmState = -1;
             {
                 std::lock_guard<std::mutex> vlk(g_vciMutex);
                 hasMsCan = g_vci.hasMsCan;
                 msCanMuxed = g_vci.msCanMuxed;
-                pjb0x4f = (g_vci.readOnlyReason == "PJB_0x4F_MS_CAN");
+                roSession = g_vci.readOnlySession;
+                hwRoLatched = g_vci.hardwareReadOnlyLatched;
+                roReason = g_vci.readOnlyReason;
+                pjb0x4f = (g_vci.pjb0x4fDetected || g_vci.hardwareReadOnlyLatched || g_vci.readOnlyReason == "PJB_0x4F_MS_CAN");
                 if (g_vci.isConnected && !g_vci.isSimulator && g_vci.channelHsCan) {
                     std::vector<uint8_t> rx;
                     // Probe CEM on HS-CAN (0x50, fallback 0x40)
@@ -12627,6 +13033,21 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
                             cemHw = DecodeVolvoBcdPartNumber(rx, 3, 5, 8, 2);
                             break;
                         }
+                    }
+                    if (cemHw.find("31327215") != std::string::npos) {
+                        LatchReadOnlySession_Locked("PJB_0x4F_MS_CAN");
+                        pjb0x4f = true;
+                    }
+                    // Strictly read-only MS-CAN PJB 0x4F probe when HS-CAN 0x50/0x40 do not answer
+                    if (cemState == -1 && hasMsCan) {
+                        rx.clear();
+                        if (SendReceiveD2_Locked(true, 0x4F, { 0xB9, 0xF0 }, rx, 200) && rx.size() >= 2 && rx[1] == 0xF9) {
+                            LatchReadOnlySession_Locked("PJB_0x4F_MS_CAN");
+                            pjb0x4f = true;
+                            cemState = 0;
+                            if (cemHw.empty()) cemHw = DecodeVolvoBcdPartNumber(rx, 3, 5, 8, 2);
+                        }
+                        if (msCanMuxed && g_vci.channelMsCan != 0) EnsureActiveCanBus_Locked(false);
                     }
                     if (cemState == -1 && pjb0x4f) cemState = 0;
 
@@ -12656,6 +13077,9 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
                         trmState = trmOk ? 1 : (dimState == 1 ? 0 : -1);
                     }
                 }
+                roSession = g_vci.readOnlySession;
+                hwRoLatched = g_vci.hardwareReadOnlyLatched;
+                roReason = g_vci.readOnlyReason;
             }
 
             SblVehicleFilterContext fctx;
@@ -12686,6 +13110,9 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
                 }
             }
 
+            VehicleBrainProfile brain = ResolveVehicleBrainProfile(
+                platform, year, fuel, engineCode, engineType, vFull.transmissions, cemHw, ecmHw, pjb0x4f);
+
             std::ostringstream ss;
             ss << "{\"success\":true"
                << ",\"vin\":\"" << EscapeJson(vin) << "\""
@@ -12693,6 +13120,8 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
                << ",\"platform\":\"" << EscapeJson(platform) << "\""
                << ",\"engineType\":\"" << EscapeJson(engineType) << "\""
                << ",\"engineCode\":\"" << EscapeJson(engineCode) << "\""
+               << ",\"ecmFamily\":\"" << EscapeJson(brain.ecmFamily) << "\""
+               << ",\"cemFamily\":\"" << EscapeJson(brain.cemFamily) << "\""
                << ",\"fuel\":\"" << EscapeJson(fuel) << "\""
                << ",\"cylinders\":" << cylinders
                << ",\"year\":" << year
@@ -12700,12 +13129,19 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
                << ",\"hasDPF\":" << (hasDPF ? "true" : "false")
                << ",\"hasAWD\":" << (hasAWD ? "true" : "false")
                << ",\"hasBMS\":" << (hasBMS ? "true" : "false")
+               << ",\"hasTurbo\":" << (brain.hasTurbo ? "true" : "false")
+               << ",\"hasAutoTrans\":" << (brain.hasAutoTrans ? "true" : "false")
+               << ",\"hasManualOnly\":" << (brain.hasManualOnly ? "true" : "false")
+               << ",\"hasAdm\":" << (brain.hasAdm ? "true" : "false")
                << ",\"cemHw\":\"" << EscapeJson(cemHw) << "\""
                << ",\"cemPartNumber\":" << outCemPartNo
                << ",\"shuffleOrder\":" << outShuffleOrder
                << ",\"ecmHw\":\"" << EscapeJson(ecmHw) << "\""
                << ",\"hasMsCan\":" << (hasMsCan ? "true" : "false")
                << ",\"msCanMuxed\":" << (msCanMuxed ? "true" : "false")
+               << ",\"readOnlySession\":" << (roSession ? "true" : "false")
+               << ",\"hardwareReadOnlyLatched\":" << (hwRoLatched ? "true" : "false")
+               << ",\"readOnlyReason\":\"" << EscapeJson(roReason) << "\""
                << ",\"pjb0x4f\":" << (pjb0x4f ? "true" : "false")
                << ",\"dimPresent\":" << (dimState == 1 ? "true" : "false")
                << ",\"trmPresent\":" << (trmState == 1 ? "true" : "false")
@@ -12745,6 +13181,10 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
             int cyl = 4, yr = 2010;
             bool epb = false, dpf = true, awd = false, bms = false;
             DecodeVolvoVinInfo(vin, m, p, et, fuel, cyl, epb, dpf, awd, bms, yr);
+            DecodedVinInfo vf = DecodeVolvoVin(vin);
+            if (vf.matched && !vf.engines.empty()) {
+                RefineEngineInfoFromDecodedCodes(vf.engines, yr, et, fuel, cyl, dpf);
+            }
             if (routine == "dpf_regen" && (fuel == "Petrol" || !dpf)) {
                 jsonResp = "{\"success\":false,\"error\":\"NOT_APPLICABLE: DPF servis rejenerasyonu benzinli veya DPF'siz araçlarda kullanılamaz.\"}";
                 SendHttpResponse(sock, "application/json", jsonResp);
@@ -14837,6 +15277,7 @@ int main(int argc, char* argv[]) {
         std::string arg = argv[i];
         if (arg == "--selftest") return RunOfflineSelfTests();
         if (arg == "--no-browser") noBrowser = true;
+        if (arg == "--dev-ui") g_useExternalDevUi = true;
         if (arg == "--port") {
             if (i + 1 >= argc) {
                 std::cerr << "Missing port value.\n";
@@ -14858,7 +15299,7 @@ int main(int argc, char* argv[]) {
     }
     SetConsoleCtrlHandler(ConsoleExitHandler, TRUE);
     std::cout << "=================================================================\n";
-    std::cout << "  Volvo PassThru CEM v2.30.06 · Full 6-Tab Open Source (GPL-3.0) \n";
+    std::cout << "  Volvo PassThru CEM v2.30.07 · Full 6-Tab Open Source (GPL-3.0) \n";
     std::cout << "  by Kaan Yıldırım · https://kaanyildirim.com/\n";
     std::cout << "  GitHub: https://github.com/AyemKaan/volvo-passthru-cem\n";
     std::cout << "  Dual-Bus HS/MS-CAN (Pin 3/11) + K-Line + D2-on-CAN + RAM-SBL   \n";

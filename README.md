@@ -1,4 +1,4 @@
-# Volvo PassThru CEM (`v2.30.06`)
+# Volvo PassThru CEM (`v2.30.07`)
 
 <div align="center">
 
@@ -8,7 +8,7 @@
 **Lead Systems Engineer:** [Ayem Kaan Yildirim — Automotive Systems & Energy Storage Engineer](https://kaanyildirim.com/)  
 **Zero Enterprise Runtime Overhead (`127.0.0.1:8090`) · Dual-Bus HS-CAN + MS-CAN · Volvo D2-on-CAN, ISO-TP & RAM-SBL (`CEM` / `CEML` / `DIM` / `ECM`)**
 
-[![Release](https://img.shields.io/badge/Release-v2.30.06-blue.svg)](#-quick-start)
+[![Release](https://img.shields.io/badge/Release-v2.30.07-blue.svg)](#-quick-start)
 [![Language](https://img.shields.io/badge/Languages-15%20(EN%20%7C%20TR%20%7C%20DE%20%7C%20NL%20%7C%20FR%20%7C%20ES%20%7C%20IT%20%7C%20SV%20%7C%20PL%20%7C%20PT%20%7C%20ZH%20%7C%20RU%20%7C%20JA%20%7C%20KO%20%7C%20AR)-blueviolet.svg)](#-quick-start)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011%20(32%2F64--bit)-lightgrey.svg)](#-platform--hardware-compatibility-matrix)
 [![Recommended VCI](https://img.shields.io/badge/Recommended%20VCI-Teensy%204.0%20Dual--CAN%20J2534-0284c7.svg)](https://github.com/AyemKaan/teensy4-dual-can-j2534)
@@ -207,7 +207,7 @@ flowchart TD
 
 Starting with **`v2.30.00`**, this repository is licensed under **GNU GPL v3.0** ([LICENSE](LICENSE)) and publishes the **complete, unencrypted source code for all 6 tabs**—including the live P1 `CarConfig` Sector-0 writer and the full multi-ECU `RAM-SBL` read/differential-write C++ engine with all 9 embedded SBL payloads:
 
-| Component | Included in Git Source | Included in [GitHub Release ZIP](https://github.com/AyemKaan/volvo-passthru-cem/releases/tag/v2.30.06) |
+| Component | Included in Git Source | Included in [GitHub Release ZIP](https://github.com/AyemKaan/volvo-passthru-cem/releases/tag/v2.30.07) |
 | :--- | :---: | :---: |
 | **Tabs 1–5 C++ Engine** (`volvo_diag_server.cpp`: J2534 Dual-Bus, D2/ISO-TP/UDS, DTC lookup, Live Telemetry & CSV, Service Reference, ECU ID/Terminal, Factory CEM `CarConfig` read, 6-mode `JC`, dry-run & live Sector-0 writer) | ✅ Open Source (GPL-3.0) | ✅ |
 | **Unencrypted 6-Tab Web UI** (`index.html`, no obfuscation) | ✅ Open Source (GPL-3.0) | ✅ Embedded inside `.exe` (`RCDATA 201`) |
@@ -229,7 +229,7 @@ Run `volvo_diag_server.exe` directly — `index.html` is embedded inside the exe
 
 ## 7. Quick Start
 
-1. Download **`Volvo_PassThru_CEM_v2.30.06.zip`** from **[Releases](https://github.com/AyemKaan/volvo-passthru-cem/releases)** (3-file portable ZIP: `volvo_diag_server.exe`, `README.md`, `LICENSE`) or build directly from source using `build_server.bat`.
+1. Download **`Volvo_PassThru_CEM_v2.30.07.zip`** from **[Releases](https://github.com/AyemKaan/volvo-passthru-cem/releases)** (3-file portable ZIP: `volvo_diag_server.exe`, `README.md`, `LICENSE`) or build directly from source using `build_server.bat`.
 2. Install your Windows **32-bit SAE J2534 PassThru** driver—for **100% guaranteed HS-CAN + MS-CAN compatibility**, use **[Teensy 4.0 Dual-CAN J2534](https://github.com/AyemKaan/teensy4-dual-can-j2534)**—and connect the adapter between PC USB and the vehicle OBD-II port.
 3. Switch ignition to **Position II** (engine OFF; maintain steady battery voltage `>= 12.2V` when performing ECU operations).
 4. Launch **`volvo_diag_server.exe`** and open **`http://127.0.0.1:8090`** in any modern browser.
@@ -240,7 +240,7 @@ Run `volvo_diag_server.exe` directly — `index.html` is embedded inside the exe
 > Because this is an independent open-source (`GNU GPL-3.0`) Windows release pending **SignPath Foundation** EV code signing, Chrome may show *"Uncommon download"* or Windows SmartScreen may show *"Windows protected your PC"*. After verifying integrity below, click **More info → Run anyway** (never disable antivirus software).
 > - **Verify SHA-256 checksum (PowerShell):**
 >   ```powershell
->   Get-FileHash .\Volvo_PassThru_CEM_v2.30.06.zip -Algorithm SHA256
+>   Get-FileHash .\Volvo_PassThru_CEM_v2.30.07.zip -Algorithm SHA256
 >   Get-FileHash .\volvo_diag_server.exe -Algorithm SHA256
 >   ```
 >   Compare against the checksums in the [latest release notes](https://github.com/AyemKaan/volvo-passthru-cem/releases/latest) or `SHA256SUMS.txt`.
@@ -264,6 +264,15 @@ Run `volvo_diag_server.exe` directly — `index.html` is embedded inside the exe
 - **Mandatory Attribution Notice (GNU GPL-3.0 Section 7(b)):** Any copy, fork, redistribution, or derivative work must visibly retain **`Kaan Yıldırım`**, **`https://kaanyildirim.com/`**, and **`https://github.com/AyemKaan/volvo-passthru-cem`** in source headers, documentation, exported reports, console banners, and interactive user interfaces (*Appropriate Legal Notices*). Removing attribution or closing the source terminates license rights. See [NOTICE](NOTICE).
 - **Third-Party Open-Source RAM-SBL Attribution:** All 8 embedded HCS12/HCS12X RAM-resident SBL Intel HEX payloads (`SBL_HC12S*.hex`) are sourced from **[Alain94W/VolvoSBLUploaderTool](https://github.com/Alain94W/VolvoSBLUploaderTool)** (GNU GPL-3.0). `SBL_MPC562_EDC16_RW_7FC000.hex` is original open-source work by Kaan Yıldırım (GNU GPL-3.0).
 - **Trademark & Non-Affiliation:** Independent open-source project; not affiliated with, sponsored by, or endorsed by Volvo Car Corporation. "Volvo" and vehicle model names are trademarks of their respective owners, used solely for compatibility identification.
+
+---
+
+### `v2.30.07` Embedded-First UI, Decoupled `PJB 0x4F` Detection, Full 245-Engine VIN Brain Profile & Tab 5 Single-Screen Fix
+- **Embedded-First UI Loading (`--dev-ui` Opt-In):** `LoadHtmlFile()` now prefers the matching embedded `RCDATA 201` Web UI by default so leftover `index.html` files from earlier versions can never mask an upgrade (prints a one-time console notice; pass `--dev-ui` to load an external `index.html`).
+- **Decoupled `PJB 0x4F` Hardware State & Fallback Probe (Thanks to `Geci79` / VCC):** Separated `g_vci.pjb0x4fDetected` from `readOnlyReason` (`USER_REQUESTED_READ_ONLY`) across `/api/connect`, `/api/set_readonly`, and `/api/auto_detect`, and added a strictly read-only MS-CAN `0x4F` (`B9 F0`) fallback probe in `/api/auto_detect` when HS-CAN `0x50`/`0x40` do not reply.
+- **Full 245-Engine Volvo VIN Decoding (`RefineEngineInfoFromDecodedCodes`):** Removed hardcoded `V50` / `P1` / `1.6D D4164T` fallback defaults and cleaned overlapping 2-digit codes. Accurately classifies 5-cyl `D5204T5` (D3/D4), `D5244T` (D5), `2.0D`, `2.0i`/`2.0T`, `2.4i`, `2.5T`, `3.0T`/`3.2i`, `4.4 V8`, PHEV, and EV across `/api/auto_detect`, `/api/decode_vin`, and `/api/service_routine`.
+- **Unified Vehicle Brain & All-6-Tabs Auto-Configuration (`ResolveVehicleBrainProfile`):** Automatically classifies `ecmFamily`, `cemFamily`, `hasTurbo`, `hasAutoTrans`, `hasManualOnly`, and `hasAdm`, and dynamically adapts Tabs 1–6 (modules, live telemetry sensors, service/5-cyl IMA/actuator locks, Tab 4 ECU selector & K-Line toggle, Tab 5 live write guard, and Tab 6 **🎯 Car Only** target filter).
+- **Tab 5 Single-Screen `100vh` Layout Fix:** Converted the 142-byte raw map (`#p1RawCard`) and Teensy VC1 panel (`<details id="cemCrackerPanel">`) to collapsible panels with internal scrolling so Tab 5 fits cleanly on one screen with zero outer vertical scrolling.
 
 ---
 

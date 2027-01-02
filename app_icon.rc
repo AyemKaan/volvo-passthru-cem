@@ -4,8 +4,8 @@
 201 RCDATA "index.html"
 
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION 2,30,0,6
-PRODUCTVERSION 2,30,0,6
+FILEVERSION 2,30,0,7
+PRODUCTVERSION 2,30,0,7
 FILEFLAGSMASK 0x3fL
 FILEFLAGS 0x0L
 FILEOS VOS__WINDOWS32
@@ -18,12 +18,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Ayem Kaan Yildirim\0"
             VALUE "FileDescription", "Volvo PassThru CEM - Full 6-Tab Open Source J2534 & RAM-SBL Suite (GPL-3.0)\0"
-            VALUE "FileVersion", "2.30.0.6\0"
+            VALUE "FileVersion", "2.30.0.7\0"
             VALUE "InternalName", "volvo_diag_server\0"
             VALUE "LegalCopyright", "Copyright (C) 2026 Ayem Kaan Yildirim - GNU GPL-3.0 License\0"
             VALUE "OriginalFilename", "volvo_diag_server.exe\0"
             VALUE "ProductName", "Volvo PassThru CEM\0"
-            VALUE "ProductVersion", "2.30.06\0"
+            VALUE "ProductVersion", "2.30.07\0"
             VALUE "Comments", "by Ayem Kaan Yildirim - https://kaanyildirim.com/ - https://github.com/AyemKaan/volvo-passthru-cem\0"
         END
     END
