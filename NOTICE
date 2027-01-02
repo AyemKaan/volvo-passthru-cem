@@ -48,10 +48,12 @@ and any modified or derivative work based on it:
    license and constitutes copyright infringement.
 
 5. Third-Party Open-Source Attribution:
-   The embedded HCS12 RAM-resident Secondary Bootloader (SBL) Intel HEX
-   payloads (`SBL_HC12S9X_CAN4_1400.hex`, `SBL_HC12S9X_CAN0_1400.hex`, and
-   `SBL_HC12S_CAN0_3000.hex`) included in `volvo_sbl_embedded.generated.h`
-   are sourced from:
+   The embedded HCS12/HCS12X RAM-resident Secondary Bootloader (SBL) Intel HEX
+   payloads (`SBL_HC12S9X_CAN4_1400.hex`, `SBL_HC12S9X_CAN0_1400.hex`,
+   `SBL_HC12S9X_CAN4_3000.hex`, `SBL_HC12S9X_CAN0_3000.hex`,
+   `SBL_HC12S_CAN4_1400.hex`, `SBL_HC12S_CAN0_1400.hex`,
+   `SBL_HC12S_CAN4_3000.hex`, and `SBL_HC12S_CAN0_3000.hex`) included in
+   `volvo_sbl_embedded.generated.h` are sourced from:
      - Alain94W/VolvoSBLUploaderTool (GNU GPL-3.0)
        https://github.com/Alain94W/VolvoSBLUploaderTool
    The `SBL_MPC562_EDC16_RW_7FC000.hex` RAM-SBL payload is original open-source

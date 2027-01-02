@@ -1,5 +1,5 @@
 // ============================================================================
-// Volvo PassThru CEM v2.30.04 · Full 6-Tab Open Source J2534 Suite (GPL-3.0)
+// Volvo PassThru CEM v2.30.06 · Full 6-Tab Open Source J2534 Suite (GPL-3.0)
 // Author  : Kaan Yıldırım (Ayem Kaan Yildirim)
 // Website : https://kaanyildirim.com/
 // GitHub  : https://github.com/AyemKaan
@@ -1159,12 +1159,30 @@ static void DecodeVolvoVinInfo(const std::string& vin, std::string& model, std::
         else if (series == "BW") { model = "Volvo V70 III"; platform = "P3"; hasEPB = true; hasBMS = true; }
         else if (series == "BZ") { model = "Volvo XC70 III"; platform = "P3"; hasEPB = true; hasAWD = true; hasBMS = true; }
 
-        // Decode model year (VIN[9]) using ISO 3779 30-char table (skips I, O, Q, U, Z)
+        // Decode model year (VIN[9]) using exact ISO 3779 mapping (1-9 = 2001-2009, A-H = 2010-2017, ...)
         char yChar = (char)std::toupper((unsigned char)vin[9]);
-        static const char* kIsoYearTable = "ABCDEFGHJKLMNPRSTVWXY123456789";
-        const char* yPos = strchr(kIsoYearTable, yChar);
-        if (yPos != NULL) {
-            year = 2010 + (int)(yPos - kIsoYearTable);
+        if (yChar >= '1' && yChar <= '9') {
+            year = 2001 + (yChar - '1');
+        } else if (yChar >= 'A' && yChar <= 'H') {
+            year = 2010 + (yChar - 'A');
+        } else if (yChar >= 'J' && yChar <= 'N') {
+            year = 2018 + (yChar - 'J');
+        } else if (yChar == 'P') {
+            year = 2023;
+        } else if (yChar == 'R') {
+            year = 2024;
+        } else if (yChar == 'S') {
+            year = 2025;
+        } else if (yChar == 'T') {
+            year = 2026;
+        } else if (yChar == 'V') {
+            year = 2027;
+        } else if (yChar == 'W') {
+            year = (platform == "P2") ? 1998 : 2028;
+        } else if (yChar == 'X') {
+            year = (platform == "P2") ? 1999 : 2029;
+        } else if (yChar == 'Y') {
+            year = (platform == "P2") ? 2000 : 2030;
         }
 
         std::string eng = vin.substr(5, 2);
@@ -2112,7 +2130,7 @@ std::string LoadHtmlFile() {
         }
     }
     if (html.empty()) {
-        return "<html><body><h2>Volvo PassThru CEM v2.30.04</h2><p>Embedded UI resource missing. Place <code>index.html</code> next to <code>volvo_diag_server.exe</code>.</p><p>by <a href=\"https://kaanyildirim.com/\">Kaan Yıldırım</a> · <a href=\"https://github.com/AyemKaan/volvo-passthru-cem\">https://github.com/AyemKaan/volvo-passthru-cem</a> (GNU GPL-3.0)</p></body></html>";
+        return "<html><body><h2>Volvo PassThru CEM v2.30.06</h2><p>Embedded UI resource missing. Place <code>index.html</code> next to <code>volvo_diag_server.exe</code>.</p><p>by <a href=\"https://kaanyildirim.com/\">Kaan Yıldırım</a> · <a href=\"https://github.com/AyemKaan/volvo-passthru-cem\">https://github.com/AyemKaan/volvo-passthru-cem</a> (GNU GPL-3.0)</p></body></html>";
     }
     const std::string metaAttrPlaceholder = "content=\"__VOLVO_CSRF_TOKEN__\"";
     size_t tp = html.find(metaAttrPlaceholder);
@@ -3919,6 +3937,20 @@ static bool ExecuteP1Sector0CarConfigWrite_Locked(const std::vector<uint8_t>& pi
         outStageErr.clear();
         outWordsWritten = 0;
 
+        auto formatSblRet = [](uint8_t code) -> std::string {
+            switch (code) {
+                case 0x00: return "0x00 (OK)";
+                case 0x01: return "0x01 (ODD_ADDR)";
+                case 0x02: return "0x02 (NOT_BLANK)";
+                case 0x03: return "0x03 (PVIOL)";
+                case 0x04: return "0x04 (ACCERR)";
+                case 0x05: return "0x05 (ALIGN_ERR)";
+                case 0x06: return "0x06 (CBEIF_BUSY)";
+                case 0x0A: return "0x0A (INVALID_PPAGE)";
+                case 0x0B: return "0x0B (INVALID_EPAGE)";
+                default: { char b[16]; sprintf(b, "0x%02X", code); return std::string(b); }
+            }
+        };
         // Re-check VBATT right before destructive sector erase (0xF8)
         double preEraseVolt = ReadHardwareBatteryVoltage_Locked();
         if (preEraseVolt > 0.0 && preEraseVolt < 11.8) {
@@ -3936,9 +3968,8 @@ static bool ExecuteP1Sector0CarConfigWrite_Locked(const std::vector<uint8_t>& pi
             return false;
         }
         if (rsp[2] != 0x00) {
-            char eb[96];
-            sprintf(eb, "Sektör silme hata kodu döndürdü: 0x%02X (FCLKDIV=0x%02X).", rsp[2], rsp[4]);
-            outStageErr = eb;
+            outStageErr = "Sektör silme hata kodu döndürdü: " + formatSblRet(rsp[2]) +
+                          " (FCLKDIV=" + ([&](){ char b[16]; sprintf(b, "0x%02X", rsp[4]); return std::string(b); })() + ").";
             return false;
         }
 
@@ -3960,9 +3991,9 @@ static bool ExecuteP1Sector0CarConfigWrite_Locked(const std::vector<uint8_t>& pi
                 return false;
             }
             if (rsp[2] != 0x00) {
-                char eb[96];
-                sprintf(eb, "Kelime yazma (0xDA @0x%04X) hata verdi: 0x%02X.", addr, rsp[2]);
-                outStageErr = eb;
+                char eb[64];
+                sprintf(eb, "Kelime yazma (0xDA @0x%04X) hata verdi: ", addr);
+                outStageErr = std::string(eb) + formatSblRet(rsp[2]) + ".";
                 return false;
             }
             outWordsWritten++;
@@ -4085,6 +4116,8 @@ struct SblEcuTargetSpec {
     uint8_t writeClkDiv;
     std::string sblRelPath;
     std::string sblSha256;
+    bool readOnlyTarget = false;
+    bool isMpc562 = false;
 };
 
 struct SblHwProfile {
@@ -4093,6 +4126,10 @@ struct SblHwProfile {
     std::string chipName;
     std::vector<uint16_t> expectedPartIds;
     bool allowWrite;
+    std::string sblRelPathOverride = "";
+    std::string sblSha256Override = "";
+    bool overrideUploadCks = false;
+    bool uploadCksOverrideVal = false;
 };
 
 struct SblChangedSector {
@@ -4128,7 +4165,8 @@ static bool GetSblTargetSpec(const std::string& key, SblEcuTargetSpec& outSpec) 
         outSpec = {
             "dim", "DIM_0x51", "DIM (0x51 · MS-CAN)", 0x51, true, false, false, 0x3000, 0x27,
             "tools\\cem_sbl_dumper\\sbl\\SBL_HC12S_CAN0_3000.hex",
-            "977516DAA73CAB4DC84394A1798F564752C67E2E4A0CDE5E022CB14C81B61EDB"
+            "977516DAA73CAB4DC84394A1798F564752C67E2E4A0CDE5E022CB14C81B61EDB",
+            false, false
         };
         return true;
     }
@@ -4136,7 +4174,8 @@ static bool GetSblTargetSpec(const std::string& key, SblEcuTargetSpec& outSpec) 
         outSpec = {
             "cem_hs", "CEM_HS_0x50", "CEM (0x50 · HS-CAN)", 0x50, false, true, true, 0x1400, 0x2B,
             "tools\\cem_sbl_dumper\\sbl\\SBL_HC12S9X_CAN4_1400.hex",
-            "17FA3FEEB404DB403B0D4E8DA32C6BA3D4FAC9904D0534A43D2400E276D51A14"
+            "17FA3FEEB404DB403B0D4E8DA32C6BA3D4FAC9904D0534A43D2400E276D51A14",
+            false, false
         };
         return true;
     }
@@ -4144,7 +4183,35 @@ static bool GetSblTargetSpec(const std::string& key, SblEcuTargetSpec& outSpec) 
         outSpec = {
             "cem_ls", "CEML_LS_0x40", "CEML (0x40 · MS-CAN)", 0x40, true, false, false, 0x1400, 0x13,
             "tools\\cem_sbl_dumper\\sbl\\SBL_HC12S9X_CAN0_1400.hex",
-            "4FA6515CEDBF6D245255EAE185F50CE245FD4841D381BDF1CAEB1A6E6D34F256"
+            "4FA6515CEDBF6D245255EAE185F50CE245FD4841D381BDF1CAEB1A6E6D34F256",
+            false, false
+        };
+        return true;
+    }
+    if (key == "cem_hs_early") {
+        outSpec = {
+            "cem_hs_early", "CEM_EARLY_HS_0x50", "CEM Early P1 2004-2007 (0x50 · HS-CAN · 9S12DT256 · Read-Only)", 0x50, false, true, false, 0x1400, 0x00,
+            "tools\\cem_sbl_dumper\\sbl\\SBL_HC12S_CAN4_1400.hex",
+            "E16D4B9AED02567F8006B003B8407642F9C0613DDED4D6F57856095177697824",
+            true, false
+        };
+        return true;
+    }
+    if (key == "cem_ls_early") {
+        outSpec = {
+            "cem_ls_early", "CEML_EARLY_LS_0x40", "CEML Early P1 2004-2007 (0x40 · MS-CAN · 9S12DG256 · Read-Only)", 0x40, true, false, false, 0x1400, 0x00,
+            "tools\\cem_sbl_dumper\\sbl\\SBL_HC12S_CAN0_1400.hex",
+            "E0CA2E6976E20605E31AB8DD184074397406D76BA3689C47A89CDF6AA52E9706",
+            true, false
+        };
+        return true;
+    }
+    if (key == "trm_ls") {
+        outSpec = {
+            "trm_ls", "TRM_LS_0x23", "TRM Trailer Module P1/P2 (0x23 · MS-CAN · 9S12D64 · Read-Only)", 0x23, true, false, false, 0x3000, 0x00,
+            "tools\\cem_sbl_dumper\\sbl\\SBL_HC12S_CAN0_3000.hex",
+            "977516DAA73CAB4DC84394A1798F564752C67E2E4A0CDE5E022CB14C81B61EDB",
+            true, false
         };
         return true;
     }
@@ -4152,11 +4219,268 @@ static bool GetSblTargetSpec(const std::string& key, SblEcuTargetSpec& outSpec) 
         outSpec = {
             "ecm_hs", "ECM_EDC16_0x11", "ECM (0x7A/0x11 · HS-CAN · EDC16C34)", 0x11, false, false, true, 0x0000, 0x00,
             "sbl_rw\\SBL_MPC562_EDC16_RW_7FC000.hex",
-            "158837B27742AB96E4E49972B01C209449FC72A504CEE7FDC7338717E76ADBC8"
+            "158837B27742AB96E4E49972B01C209449FC72A504CEE7FDC7338717E76ADBC8",
+            false, true
+        };
+        return true;
+    }
+    if (key == "ecm_p2_ro") {
+        outSpec = {
+            "ecm_p2_ro", "ECM_P2_MPC562_0x11", "ECM P2 D5 EDC16C31 / T5 ME9.0 (0x7A/0x11 · HS-CAN · MPC562 2MB Read-Only)", 0x11, false, false, true, 0x0000, 0x00,
+            "sbl_rw\\SBL_MPC562_EDC16_RW_7FC000.hex",
+            "158837B27742AB96E4E49972B01C209449FC72A504CEE7FDC7338717E76ADBC8",
+            true, true
         };
         return true;
     }
     return false;
+}
+
+static std::string FormatHcs12SblRetcode(uint8_t code) {
+    switch (code) {
+        case 0x00: return "0x00 (OK)";
+        case 0x01: return "0x01 (ODD_ADDR: Tek adres hatası — çift bayt hizası zorunlu)";
+        case 0x02: return "0x02 (NOT_BLANK: Hedef hücre 0xFFFF boş değil — önce sektör silinmeli)";
+        case 0x03: return "0x03 (PVIOL: Flash/EEPROM yazma koruma ihlali — FPROT/EPROT kilitli)";
+        case 0x04: return "0x04 (ACCERR: Bellek erişim veya saat bölücü FCLKDIV/ECLKDIV hatası)";
+        case 0x05: return "0x05 (ALIGN_ERR: Sektör başlangıç hizası hatası — Flash 0x400 / EEPROM 0x04)";
+        case 0x06: return "0x06 (CBEIF_BUSY: Komut tamponu meşgul)";
+        case 0x0A: return "0x0A (INVALID_PPAGE: Geçersiz Flash PPAGE sayfa numarası)";
+        case 0x0B: return "0x0B (INVALID_EPAGE: Geçersiz EEPROM EPAGE sayfa numarası)";
+        default: {
+            char b[48];
+            sprintf(b, "0x%02X (Bilinmeyen SBL hata kodu)", code);
+            return std::string(b);
+        }
+    }
+}
+
+struct KnownCemPartInfo {
+    uint32_t partNo;
+    const char* platform;
+    bool earlyP1_9s12;
+    uint32_t baud;
+    int shuffle;
+};
+
+static bool LookupKnownCemPartInfo(const std::string& hwStrOrDigits, KnownCemPartInfo& outInfo) {
+    std::string digits;
+    digits.reserve(hwStrOrDigits.size());
+    for (char c : hwStrOrDigits) {
+        if (std::isdigit((unsigned char)c)) digits.push_back(c);
+    }
+    while (digits.size() > 1 && digits[0] == '0') digits.erase(digits.begin());
+    if (digits.empty()) return false;
+    uint32_t pn = (uint32_t)std::strtoul(digits.c_str(), NULL, 10);
+    if (pn == 0) return false;
+
+    static const KnownCemPartInfo kCemTable[] = {
+        // P1 Early 9S12 (500k, shuffle=0)
+        { 8690719,  "P1", true,  500000, 0 },
+        { 8690720,  "P1", true,  500000, 0 },
+        { 8690721,  "P1", true,  500000, 0 },
+        { 8690722,  "P1", true,  500000, 0 },
+        { 30728906, "P1", true,  500000, 0 },
+        { 30765015, "P1", true,  500000, 0 },
+        { 30765471, "P1", true,  500000, 0 },
+        // P1 Late 9S12X (500k)
+        { 31254317, "P1", false, 500000, 0 },
+        { 31254903, "P1", false, 500000, 0 },
+        { 31254749, "P1", false, 500000, 3 },
+        { 31296881, "P1", false, 500000, 3 },
+        { 31327215, "P1", false, 500000, 3 },
+        // P2 CEM-B (250k)
+        { 8645716,  "P2", false, 250000, 0 },
+        { 8645719,  "P2", false, 250000, 0 },
+        { 8688434,  "P2", false, 250000, 0 },
+        { 8688436,  "P2", false, 250000, 0 },
+        { 8688513,  "P2", false, 250000, 2 },
+        { 30657629, "P2", false, 250000, 0 },
+        { 9494336,  "P2", false, 250000, 0 },
+        { 9494594,  "P2", false, 250000, 0 },
+        { 8645171,  "P2", false, 250000, 0 },
+        { 9452553,  "P2", false, 250000, 0 },
+        { 8645205,  "P2", false, 250000, 0 },
+        { 9452596,  "P2", false, 250000, 0 },
+        { 8602436,  "P2", false, 250000, 0 },
+        { 9469809,  "P2", false, 250000, 0 },
+        { 8645200,  "P2", false, 250000, 0 },
+        // P2 CEM-L / CEM-H (500k, shuffle=1)
+        { 30682981, "P2", false, 500000, 1 },
+        { 30682982, "P2", false, 500000, 1 },
+        { 30728356, "P2", false, 500000, 1 },
+        { 30728357, "P2", false, 500000, 1 },
+        { 30728539, "P2", false, 500000, 1 },
+        { 30728542, "P2", false, 500000, 1 },
+        { 30765148, "P2", false, 500000, 1 },
+        { 30765149, "P2", false, 500000, 1 },
+        { 30765643, "P2", false, 500000, 1 },
+        { 30765646, "P2", false, 500000, 1 },
+        { 30786475, "P2", false, 500000, 1 },
+        { 30786476, "P2", false, 500000, 1 },
+        { 30786579, "P2", false, 500000, 1 },
+        { 30786889, "P2", false, 500000, 1 },
+        { 30786890, "P2", false, 500000, 1 },
+        { 30795115, "P2", false, 500000, 1 },
+        { 31282455, "P2", false, 500000, 1 },
+        { 31282457, "P2", false, 500000, 1 },
+        { 31314468, "P2", false, 500000, 1 },
+        { 31394157, "P2", false, 500000, 1 },
+        { 31394158, "P2", false, 500000, 1 }
+    };
+    for (size_t i = 0; i < sizeof(kCemTable) / sizeof(kCemTable[0]); i++) {
+        if (kCemTable[i].partNo == pn) {
+            outInfo = kCemTable[i];
+            return true;
+        }
+    }
+    return false;
+}
+
+static std::string ExtractBcdHwFromPblTail(const std::vector<uint8_t>& tail512, uint8_t ecuId) {
+    if (tail512.size() < 0x00F2U) return "";
+    size_t off0 = (ecuId == 0x50) ? 0x00B2U : 0x00ECU;
+    size_t off1 = (ecuId == 0x50) ? 0x00ECU : 0x00B2U;
+    size_t candidates[2] = { off0, off1 };
+    for (int i = 0; i < 2; i++) {
+        size_t o = candidates[i];
+        const uint8_t* b = tail512.data() + o;
+        if (b[0] != 0x00 || b[1] != 0x00) continue;
+        bool validBcd = true;
+        uint32_t decVal = 0;
+        for (int k = 2; k < 6; k++) {
+            uint8_t hi = (uint8_t)((b[k] >> 4) & 0x0F);
+            uint8_t lo = (uint8_t)(b[k] & 0x0F);
+            if (hi > 9 || lo > 9) { validBcd = false; break; }
+            decVal = decVal * 100U + hi * 10U + lo;
+        }
+        if (validBcd && decVal >= 1000000U) {
+            char hw[16];
+            sprintf(hw, "%02X%02X%02X%02X%02X%02X", b[0], b[1], b[2], b[3], b[4], b[5]);
+            return std::string(hw);
+        }
+    }
+    return "";
+}
+
+struct SblVehicleFilterContext {
+    std::string platform;     // "P1", "P2", "P3", or ""
+    int year = 0;             // 0 if unknown
+    std::string fuel;         // "Diesel", "Petrol", or ""
+    std::string engineInfo;   // combined engine code + engineType (e.g. "D4164T 1.6D")
+    std::string cemHw;        // e.g. "000030765015", "000031254749", ""
+    bool pjb0x4f = false;     // true on MY2011-2012 P1 PJB 0x4F MS-CAN (strict Read-Only lock)
+    bool hasDualMsCan = true; // false when connected with !hasMsCan || msCanMuxed
+    int dimState = -1;        // -1 unknown, 0 absent, 1 present
+    int trmState = -1;        // -1 unknown, 0 absent, 1 present
+    int cemState = -1;        // -1 unknown, 0 absent, 1 present
+    int ecmState = -1;        // -1 unknown, 0 absent, 1 present
+};
+
+static std::vector<std::string> ComputeCompatibleSblTargets(const SblVehicleFilterContext& ctx) {
+    auto upper = [](std::string s) {
+        for (char& c : s) c = (char)std::toupper((unsigned char)c);
+        return s;
+    };
+    std::string plat = upper(ctx.platform);
+    std::string fuel = upper(ctx.fuel);
+    std::string eng = upper(ctx.engineInfo);
+    std::string cemHw = upper(ctx.cemHw);
+    std::vector<std::string> out;
+
+    // P3 (UDS) does not use D2 / HCS12 / MPC562 RAM-SBL targets
+    if (plat == "P3") return out;
+
+    if (plat == "P2") {
+        if (ctx.hasDualMsCan && ctx.dimState != 0) out.push_back("dim");
+        if (ctx.hasDualMsCan && ctx.trmState == 1) out.push_back("trm_ls");
+        if (ctx.ecmState != 0 && (ctx.year == 0 || ctx.year >= 2005)) {
+            bool nonMpc562 = (eng.find("B5244S") != std::string::npos ||
+                              eng.find("2.4I") != std::string::npos ||
+                              eng.find("1.8I") != std::string::npos ||
+                              eng.find("DENSO") != std::string::npos ||
+                              eng.find("B6294") != std::string::npos ||
+                              eng.find("B8444") != std::string::npos ||
+                              eng.find("B6324") != std::string::npos ||
+                              eng.find("3.2") != std::string::npos ||
+                              eng.find("V8") != std::string::npos);
+            if (!nonMpc562) out.push_back("ecm_p2_ro");
+        }
+        return out;
+    }
+
+    // MY2011-2012 P1 PJB 0x4F enforces hardware Read-Only session where D2 0xFF 0x86 ProgMode is locked
+    if (ctx.pjb0x4f) return out;
+
+    // Default / P1 platform
+    if (ctx.hasDualMsCan && ctx.dimState != 0) out.push_back("dim");
+
+    if (ctx.cemState != 0) {
+        bool isEarlyHw = (cemHw.find("8690719")  != std::string::npos ||
+                          cemHw.find("8690720")  != std::string::npos ||
+                          cemHw.find("8690721")  != std::string::npos ||
+                          cemHw.find("8690722")  != std::string::npos ||
+                          cemHw.find("30728906") != std::string::npos ||
+                          cemHw.find("30765015") != std::string::npos ||
+                          cemHw.find("30765471") != std::string::npos);
+        bool isLateHw  = (cemHw.find("31254317") != std::string::npos ||
+                          cemHw.find("31254749") != std::string::npos ||
+                          cemHw.find("31254903") != std::string::npos ||
+                          cemHw.find("31296881") != std::string::npos ||
+                          cemHw.find("31327215") != std::string::npos);
+        if (isEarlyHw || (!isLateHw && ctx.year >= 2004 && ctx.year <= 2007)) {
+            out.push_back("cem_hs_early");
+            if (ctx.hasDualMsCan) out.push_back("cem_ls_early");
+        } else if (isLateHw || ctx.year >= 2008) {
+            out.push_back("cem_hs");
+            if (ctx.hasDualMsCan) out.push_back("cem_ls");
+        } else {
+            out.push_back("cem_hs");
+            if (ctx.hasDualMsCan) out.push_back("cem_ls");
+            out.push_back("cem_hs_early");
+            if (ctx.hasDualMsCan) out.push_back("cem_ls_early");
+        }
+    }
+
+    if (ctx.hasDualMsCan && ctx.trmState == 1) out.push_back("trm_ls");
+
+    if (ctx.ecmState != 0) {
+        bool nonMpc562 = (eng.find("D4162T") != std::string::npos ||
+                          eng.find("DRIV")   != std::string::npos ||
+                          eng.find("SID807") != std::string::npos ||
+                          eng.find("D4204T") != std::string::npos ||
+                          eng.find("2.0D")   != std::string::npos ||
+                          eng.find("SID803") != std::string::npos ||
+                          eng.find("D5204T") != std::string::npos ||
+                          eng.find("EDC17")  != std::string::npos ||
+                          eng.find("B4164")  != std::string::npos ||
+                          eng.find("B4184")  != std::string::npos ||
+                          eng.find("B4204")  != std::string::npos ||
+                          eng.find("B5244S") != std::string::npos ||
+                          eng.find("1.6I")   != std::string::npos ||
+                          eng.find("1.8I")   != std::string::npos ||
+                          eng.find("2.0I")   != std::string::npos ||
+                          eng.find("2.4I")   != std::string::npos);
+        if (!nonMpc562) {
+            bool isP1Me9OrD5 = (eng.find("B5254T") != std::string::npos ||
+                                eng.find("2.5T")   != std::string::npos ||
+                                eng.find("T5")     != std::string::npos ||
+                                eng.find("D5244T") != std::string::npos ||
+                                eng.find("2.4 D5") != std::string::npos);
+            bool isP1Edc16c34 = (eng.find("D4164T")   != std::string::npos ||
+                                 eng.find("1.6D")     != std::string::npos ||
+                                 eng.find("31211076") != std::string::npos ||
+                                 (eng.empty() && fuel == "DIESEL"));
+            if (isP1Me9OrD5) {
+                out.push_back("ecm_p2_ro");
+            } else if (isP1Edc16c34) {
+                out.push_back("ecm_hs");
+            } else if (eng.empty() && fuel == "PETROL") {
+                out.push_back("ecm_p2_ro");
+            }
+        }
+    }
+    return out;
 }
 
 static bool GetSblChipProfile(const std::string& chipName, SblChipProfile& outChip) {
@@ -4200,6 +4524,36 @@ static bool GetSblChipProfile(const std::string& chipName, SblChipProfile& outCh
         outChip.pblProtectedTailBytes = 2048;
         return true;
     }
+    if (chipName == "MC9S12DT256") {
+        outChip.name = "MC9S12DT256";
+        outChip.flashTotalSize = 262144;
+        outChip.flashRegions = { { 0x30, 0x8000, 16, 16384 } };
+        outChip.eepromTotalSize = 4096;
+        outChip.eepromRegions = { { 0x00, 0x0400, 1, 4096 } };
+        outChip.allowFlashWrite = false;
+        outChip.pblProtectedTailBytes = 2048;
+        return true;
+    }
+    if (chipName == "MC9S12DG256") {
+        outChip.name = "MC9S12DG256";
+        outChip.flashTotalSize = 262144;
+        outChip.flashRegions = { { 0x30, 0x8000, 16, 16384 } };
+        outChip.eepromTotalSize = 4096;
+        outChip.eepromRegions = { { 0x00, 0x0400, 1, 4096 } };
+        outChip.allowFlashWrite = false;
+        outChip.pblProtectedTailBytes = 2048;
+        return true;
+    }
+    if (chipName == "MC9S12D64") {
+        outChip.name = "MC9S12D64";
+        outChip.flashTotalSize = 65536;
+        outChip.flashRegions = { { 0x38, 0x8000, 4, 16384 } };
+        outChip.eepromTotalSize = 1024;
+        outChip.eepromRegions = { { 0x00, 0x0400, 1, 1024 } };
+        outChip.allowFlashWrite = false;
+        outChip.pblProtectedTailBytes = 2048;
+        return true;
+    }
     if (chipName == "MPC562_EDC16C34") {
         outChip.name = "MPC562_EDC16C34";
         outChip.flashTotalSize = 2097152;
@@ -4210,6 +4564,30 @@ static bool GetSblChipProfile(const std::string& chipName, SblChipProfile& outCh
         outChip.pblProtectedTailBytes = 0;
         return true;
     }
+    if (chipName == "MPC562_GENERIC_2MB") {
+        outChip.name = "MPC562_GENERIC_2MB";
+        outChip.flashTotalSize = 2097152;
+        outChip.flashRegions = { { 0x00, 0x0000, 128, 16384 } };
+        outChip.eepromTotalSize = 0;
+        outChip.eepromRegions.clear();
+        outChip.allowFlashWrite = false;
+        outChip.pblProtectedTailBytes = 0;
+        return true;
+    }
+    return false;
+}
+
+static bool ResolveChipFromSiliconPartId(uint16_t partId, const std::string& targetKey, std::string& outChipName) {
+    uint8_t hi = (uint8_t)((partId >> 8) & 0xFFU);
+    if (hi == 0xC0) { outChipName = "MC9S12XDT256"; return true; }
+    if (hi == 0xC4) { outChipName = "MC9S12XDT384"; return true; }
+    if (hi == 0x14) { outChipName = "MC9S12HZ256";  return true; }
+    if (hi == 0x01) { outChipName = "MC9S12DG128B"; return true; }
+    if (hi == 0x02) { outChipName = "MC9S12D64";    return true; }
+    if (hi == 0x00) {
+        outChipName = (targetKey == "cem_ls" || targetKey == "cem_ls_early") ? "MC9S12DG256" : "MC9S12DT256";
+        return true;
+    }
     return false;
 }
 
@@ -4217,17 +4595,102 @@ static bool LookupSblHwProfile(const std::string& targetKey, const std::string& 
     std::string hw = hwNoRaw;
     std::transform(hw.begin(), hw.end(), hw.begin(), [](unsigned char c){ return (char)std::toupper(c); });
     static const SblHwProfile kTable[] = {
-        { "cem_hs", "000031254749", "MC9S12XDT256", { 0xC001, 0xC411 }, true  },
-        { "cem_ls", "000031254749", "MC9S12XDT256", { 0xC001, 0xC411 }, true  },
-        { "cem_hs", "000031296881", "MC9S12XDT256", { 0xC001, 0xC411 }, true  },
-        { "cem_ls", "000031296881", "MC9S12XDT384", { 0xC411, 0xC001 }, false },
-        { "cem_hs", "000031327215", "MC9S12XDT384", { 0xC411 },         false },
-        { "cem_ls", "000031327215", "MC9S12XDT384", { 0xC411 },         false },
-        { "dim",    "000031296236", "MC9S12HZ256",  { 0x1403 },         true  },
-        { "dim",    "000031296228", "MC9S12HZ256",  { 0x1403 },         true  },
-        { "dim",    "000031296237", "MC9S12HZ256",  { 0x1403 },         true  },
-        { "dim",    "000030669187", "MC9S12DG128B", { 0x0100 },         true  },
-        { "ecm_hs", "000031211076", "MPC562_EDC16C34", { 0x3520, 0x3521, 0x3522, 0x3530 }, true }
+        { "cem_hs",       "000031254749", "MC9S12XDT256", { 0xC001, 0xC411 }, true  },
+        { "cem_ls",       "000031254749", "MC9S12XDT256", { 0xC001, 0xC411 }, true  },
+        { "cem_hs",       "000031296881", "MC9S12XDT256", { 0xC001, 0xC411 }, true  },
+        { "cem_ls",       "000031296881", "MC9S12XDT384", { 0xC411, 0xC001 }, false },
+        { "cem_hs",       "000031327215", "MC9S12XDT384", { 0xC411 },         false },
+        { "cem_ls",       "000031327215", "MC9S12XDT384", { 0xC411 },         false },
+        { "cem_hs",       "000030765015", "MC9S12DT256",  { 0x0033, 0x0032 }, false,
+          "tools\\cem_sbl_dumper\\sbl\\SBL_HC12S_CAN4_1400.hex",
+          "E16D4B9AED02567F8006B003B8407642F9C0613DDED4D6F57856095177697824", true, false },
+        { "cem_hs_early", "000030765015", "MC9S12DT256",  { 0x0033, 0x0032 }, false,
+          "tools\\cem_sbl_dumper\\sbl\\SBL_HC12S_CAN4_1400.hex",
+          "E16D4B9AED02567F8006B003B8407642F9C0613DDED4D6F57856095177697824", true, false },
+        { "cem_ls",       "000030765015", "MC9S12DG256",  { 0x0033, 0x0032 }, false,
+          "tools\\cem_sbl_dumper\\sbl\\SBL_HC12S_CAN0_1400.hex",
+          "E0CA2E6976E20605E31AB8DD184074397406D76BA3689C47A89CDF6AA52E9706", true, false },
+        { "cem_ls_early", "000030765015", "MC9S12DG256",  { 0x0033, 0x0032 }, false,
+          "tools\\cem_sbl_dumper\\sbl\\SBL_HC12S_CAN0_1400.hex",
+          "E0CA2E6976E20605E31AB8DD184074397406D76BA3689C47A89CDF6AA52E9706", true, false },
+        { "cem_hs",       "000008690719", "MC9S12DT256",  { 0x0033, 0x0032 }, false,
+          "tools\\cem_sbl_dumper\\sbl\\SBL_HC12S_CAN4_1400.hex",
+          "E16D4B9AED02567F8006B003B8407642F9C0613DDED4D6F57856095177697824", true, false },
+        { "cem_hs_early", "000008690719", "MC9S12DT256",  { 0x0033, 0x0032 }, false,
+          "tools\\cem_sbl_dumper\\sbl\\SBL_HC12S_CAN4_1400.hex",
+          "E16D4B9AED02567F8006B003B8407642F9C0613DDED4D6F57856095177697824", true, false },
+        { "cem_ls",       "000008690719", "MC9S12DG256",  { 0x0033, 0x0032 }, false,
+          "tools\\cem_sbl_dumper\\sbl\\SBL_HC12S_CAN0_1400.hex",
+          "E0CA2E6976E20605E31AB8DD184074397406D76BA3689C47A89CDF6AA52E9706", true, false },
+        { "cem_ls_early", "000008690719", "MC9S12DG256",  { 0x0033, 0x0032 }, false,
+          "tools\\cem_sbl_dumper\\sbl\\SBL_HC12S_CAN0_1400.hex",
+          "E0CA2E6976E20605E31AB8DD184074397406D76BA3689C47A89CDF6AA52E9706", true, false },
+        { "cem_hs",       "000008690720", "MC9S12DT256",  { 0x0033, 0x0032 }, false,
+          "tools\\cem_sbl_dumper\\sbl\\SBL_HC12S_CAN4_1400.hex",
+          "E16D4B9AED02567F8006B003B8407642F9C0613DDED4D6F57856095177697824", true, false },
+        { "cem_hs_early", "000008690720", "MC9S12DT256",  { 0x0033, 0x0032 }, false,
+          "tools\\cem_sbl_dumper\\sbl\\SBL_HC12S_CAN4_1400.hex",
+          "E16D4B9AED02567F8006B003B8407642F9C0613DDED4D6F57856095177697824", true, false },
+        { "cem_ls",       "000008690720", "MC9S12DG256",  { 0x0033, 0x0032 }, false,
+          "tools\\cem_sbl_dumper\\sbl\\SBL_HC12S_CAN0_1400.hex",
+          "E0CA2E6976E20605E31AB8DD184074397406D76BA3689C47A89CDF6AA52E9706", true, false },
+        { "cem_ls_early", "000008690720", "MC9S12DG256",  { 0x0033, 0x0032 }, false,
+          "tools\\cem_sbl_dumper\\sbl\\SBL_HC12S_CAN0_1400.hex",
+          "E0CA2E6976E20605E31AB8DD184074397406D76BA3689C47A89CDF6AA52E9706", true, false },
+        { "cem_hs",       "000008690721", "MC9S12DT256",  { 0x0033, 0x0032 }, false,
+          "tools\\cem_sbl_dumper\\sbl\\SBL_HC12S_CAN4_1400.hex",
+          "E16D4B9AED02567F8006B003B8407642F9C0613DDED4D6F57856095177697824", true, false },
+        { "cem_hs_early", "000008690721", "MC9S12DT256",  { 0x0033, 0x0032 }, false,
+          "tools\\cem_sbl_dumper\\sbl\\SBL_HC12S_CAN4_1400.hex",
+          "E16D4B9AED02567F8006B003B8407642F9C0613DDED4D6F57856095177697824", true, false },
+        { "cem_ls",       "000008690721", "MC9S12DG256",  { 0x0033, 0x0032 }, false,
+          "tools\\cem_sbl_dumper\\sbl\\SBL_HC12S_CAN0_1400.hex",
+          "E0CA2E6976E20605E31AB8DD184074397406D76BA3689C47A89CDF6AA52E9706", true, false },
+        { "cem_ls_early", "000008690721", "MC9S12DG256",  { 0x0033, 0x0032 }, false,
+          "tools\\cem_sbl_dumper\\sbl\\SBL_HC12S_CAN0_1400.hex",
+          "E0CA2E6976E20605E31AB8DD184074397406D76BA3689C47A89CDF6AA52E9706", true, false },
+        { "cem_hs",       "000008690722", "MC9S12DT256",  { 0x0033, 0x0032 }, false,
+          "tools\\cem_sbl_dumper\\sbl\\SBL_HC12S_CAN4_1400.hex",
+          "E16D4B9AED02567F8006B003B8407642F9C0613DDED4D6F57856095177697824", true, false },
+        { "cem_hs_early", "000008690722", "MC9S12DT256",  { 0x0033, 0x0032 }, false,
+          "tools\\cem_sbl_dumper\\sbl\\SBL_HC12S_CAN4_1400.hex",
+          "E16D4B9AED02567F8006B003B8407642F9C0613DDED4D6F57856095177697824", true, false },
+        { "cem_ls",       "000008690722", "MC9S12DG256",  { 0x0033, 0x0032 }, false,
+          "tools\\cem_sbl_dumper\\sbl\\SBL_HC12S_CAN0_1400.hex",
+          "E0CA2E6976E20605E31AB8DD184074397406D76BA3689C47A89CDF6AA52E9706", true, false },
+        { "cem_ls_early", "000008690722", "MC9S12DG256",  { 0x0033, 0x0032 }, false,
+          "tools\\cem_sbl_dumper\\sbl\\SBL_HC12S_CAN0_1400.hex",
+          "E0CA2E6976E20605E31AB8DD184074397406D76BA3689C47A89CDF6AA52E9706", true, false },
+        { "cem_hs",       "000030728906", "MC9S12DT256",  { 0x0033, 0x0032 }, false,
+          "tools\\cem_sbl_dumper\\sbl\\SBL_HC12S_CAN4_1400.hex",
+          "E16D4B9AED02567F8006B003B8407642F9C0613DDED4D6F57856095177697824", true, false },
+        { "cem_hs_early", "000030728906", "MC9S12DT256",  { 0x0033, 0x0032 }, false,
+          "tools\\cem_sbl_dumper\\sbl\\SBL_HC12S_CAN4_1400.hex",
+          "E16D4B9AED02567F8006B003B8407642F9C0613DDED4D6F57856095177697824", true, false },
+        { "cem_ls",       "000030728906", "MC9S12DG256",  { 0x0033, 0x0032 }, false,
+          "tools\\cem_sbl_dumper\\sbl\\SBL_HC12S_CAN0_1400.hex",
+          "E0CA2E6976E20605E31AB8DD184074397406D76BA3689C47A89CDF6AA52E9706", true, false },
+        { "cem_ls_early", "000030728906", "MC9S12DG256",  { 0x0033, 0x0032 }, false,
+          "tools\\cem_sbl_dumper\\sbl\\SBL_HC12S_CAN0_1400.hex",
+          "E0CA2E6976E20605E31AB8DD184074397406D76BA3689C47A89CDF6AA52E9706", true, false },
+        { "cem_hs",       "000030765471", "MC9S12DT256",  { 0x0033, 0x0032 }, false,
+          "tools\\cem_sbl_dumper\\sbl\\SBL_HC12S_CAN4_1400.hex",
+          "E16D4B9AED02567F8006B003B8407642F9C0613DDED4D6F57856095177697824", true, false },
+        { "cem_hs_early", "000030765471", "MC9S12DT256",  { 0x0033, 0x0032 }, false,
+          "tools\\cem_sbl_dumper\\sbl\\SBL_HC12S_CAN4_1400.hex",
+          "E16D4B9AED02567F8006B003B8407642F9C0613DDED4D6F57856095177697824", true, false },
+        { "cem_ls",       "000030765471", "MC9S12DG256",  { 0x0033, 0x0032 }, false,
+          "tools\\cem_sbl_dumper\\sbl\\SBL_HC12S_CAN0_1400.hex",
+          "E0CA2E6976E20605E31AB8DD184074397406D76BA3689C47A89CDF6AA52E9706", true, false },
+        { "cem_ls_early", "000030765471", "MC9S12DG256",  { 0x0033, 0x0032 }, false,
+          "tools\\cem_sbl_dumper\\sbl\\SBL_HC12S_CAN0_1400.hex",
+          "E0CA2E6976E20605E31AB8DD184074397406D76BA3689C47A89CDF6AA52E9706", true, false },
+        { "trm_ls",       "000008698475", "MC9S12D64",    { 0x0201, 0x0200 }, false },
+        { "dim",          "000031296236", "MC9S12HZ256",  { 0x1403 },         true  },
+        { "dim",          "000031296228", "MC9S12HZ256",  { 0x1403 },         true  },
+        { "dim",          "000031296237", "MC9S12HZ256",  { 0x1403 },         true  },
+        { "dim",          "000030669187", "MC9S12DG128B", { 0x0100 },         true  },
+        { "ecm_hs",       "000031211076", "MPC562_EDC16C34", { 0x3520, 0x3521, 0x3522, 0x3530 }, true }
     };
     for (size_t i = 0; i < sizeof(kTable) / sizeof(kTable[0]); i++) {
         if (kTable[i].targetKey == targetKey && kTable[i].hwNo == hw) {
@@ -4235,13 +4698,14 @@ static bool LookupSblHwProfile(const std::string& targetKey, const std::string& 
             return true;
         }
     }
-    if (targetKey == "ecm_hs" && hw.size() == 12 && hw != "000000000000") {
+    if ((targetKey == "ecm_hs" || targetKey == "ecm_p2_ro") && hw.size() == 12 && hw != "000000000000") {
         bool allHex = true;
         for (size_t i = 0; i < hw.size(); i++) {
             if (!std::isxdigit((unsigned char)hw[i])) { allHex = false; break; }
         }
         if (allHex) {
-            outProf = { "ecm_hs", hw, "MPC562_EDC16C34", { 0x3520, 0x3521, 0x3522, 0x3530, 0x3610, 0x3620 }, false };
+            const char* cName = (targetKey == "ecm_p2_ro") ? "MPC562_GENERIC_2MB" : "MPC562_EDC16C34";
+            outProf = { targetKey, hw, cName, { 0x3520, 0x3521, 0x3522, 0x3530, 0x3610, 0x3620 }, false };
             return true;
         }
     }
@@ -4634,7 +5098,12 @@ static bool ValidateSblDryRunImage(const std::string& targetKey,
         outJson = "{\"success\":false,\"error\":\"Geçersiz hedef ECU: " + EscapeJson(targetKey) + "\"}";
         return false;
     }
-    if (targetKey == "ecm_hs") {
+    if (spec.readOnlyTarget) {
+        outJson = "{\"success\":false,\"readOnly\":true,\"errorCode\":\"READ_ONLY_TARGET\",\"error\":\"READ_ONLY_TARGET: " +
+                  EscapeJson(spec.displayName) + " yalnızca salt-okunur (Probe / Backup) için etkindir; yazma kilitlidir.\"}";
+        return false;
+    }
+    if (spec.isMpc562) {
         if (memKind != "flash" && memKind != "cal") {
             outJson = "{\"success\":false,\"readOnly\":true,\"errorCode\":\"READ_ONLY_ECU\",\"error\":\"ECM (EDC16C34) için OBD üzerinden 95640 EEPROM işlemi yapılmaz; bellek türü 'flash' (2.0 MB) veya 'cal' (256 KB) olmalıdır.\"}";
             return false;
@@ -7215,6 +7684,185 @@ static void UpdateSblJobHwFields(const SblOpenSessionInfo& info) {
     g_sblJob.eclkdiv = bEc;
 }
 
+static bool SblWriteRegisterByte_Locked(unsigned long chan, unsigned long proto,
+                                        uint8_t ecuId, uint16_t regAddr, uint8_t val) {
+    const uint8_t req[8] = {
+        ecuId, 0xDA, 0x02, 0x00,
+        (uint8_t)((regAddr >> 8) & 0xFF), (uint8_t)(regAddr & 0xFF),
+        0x00, val
+    };
+    uint8_t rsp[8] = {0};
+    uint32_t rspCid = 0;
+    std::string seen;
+    DrainRxBufferOnChannel_Locked(chan);
+    return TxPblSblDiag_Locked(chan, proto, req) &&
+           WaitPblSblFrameOnChan_Locked(chan, [ecuId](uint32_t, const uint8_t* d) {
+               return d[0] == ecuId && d[1] == 0xDB;
+           }, rsp, rspCid, 800, seen) &&
+           rsp[2] == 0x00;
+}
+
+static bool TryReattachLiveHcs12Sbl_Locked(const SblEcuTargetSpec& spec,
+                                           unsigned long chan,
+                                           unsigned long proto,
+                                           bool configureWriteClock,
+                                           bool isFlashWrite,
+                                           MultiBusSblCleanupGuard& cleanupGuard,
+                                           SblOpenSessionInfo& outInfo,
+                                           int progStartPct,
+                                           int progEndPct,
+                                           std::string& outErr) {
+    uint8_t ecuId = spec.ecuId;
+    uint8_t rsp[8] = {0};
+    uint32_t rspCid = 0;
+    std::string seen;
+    uint8_t clkVal = configureWriteClock ? spec.writeClkDiv : 0x00;
+
+    // Step A: Probe already-configured SBL via checksum query (0xB4 -> 0xB1)
+    bool alive = false;
+    {
+        const uint8_t cksReq[8] = { ecuId, 0xB4, 0, 0, 0, 0, 0, 0 };
+        DrainRxBufferOnChannel_Locked(chan);
+        if (TxPblSblDiag_Locked(chan, proto, cksReq) &&
+            WaitPblSblFrameOnChan_Locked(chan, [ecuId](uint32_t, const uint8_t* d) {
+                return d[0] == ecuId && d[1] == 0xB1;
+            }, rsp, rspCid, 300, seen)) {
+            alive = true;
+        }
+    }
+    // Step B: Probe freshly-started unconfigured SBL via 0xCC -> 0xAF 0x02
+    if (!alive) {
+        const uint8_t cfgReq[8] = { ecuId, 0xCC, clkVal, clkVal, 0, 0, 0, 0 };
+        DrainRxBufferOnChannel_Locked(chan);
+        if (TxPblSblDiag_Locked(chan, proto, cfgReq) &&
+            WaitPblSblFrameOnChan_Locked(chan, [ecuId](uint32_t, const uint8_t* d) {
+                return d[0] == ecuId && d[1] == 0xAF && d[2] == 0x02;
+            }, rsp, rspCid, 350, seen)) {
+            alive = true;
+        }
+    }
+    if (!alive) return false;
+
+    // Step C: Confirm genuine running SBL by reading PARTID + MEMSIZ0/1 @ 0x001A
+    std::vector<uint8_t> idRegs;
+    std::string tmpErr;
+    if (!SblReadChunk_Locked(chan, proto, ecuId, 0x02, 0x00, 0x001A, 4, idRegs, tmpErr) || idRegs.size() != 4) {
+        return false;
+    }
+    uint16_t partId = (uint16_t)(((uint16_t)idRegs[0] << 8) | idRegs[1]);
+    if (partId == 0x0000 || partId == 0xFFFF) return false;
+
+    cleanupGuard.sblStarted = true;
+    outInfo.partId = partId;
+    outInfo.memsiz0 = idRegs[2];
+    outInfo.memsiz1 = idRegs[3];
+
+    // Step D: Read Flash/EEPROM clock & protection registers (0x0100..0x0114)
+    std::vector<uint8_t> nvmRegs;
+    if (SblReadChunk_Locked(chan, proto, ecuId, 0x02, 0x00, 0x0100, 21, nvmRegs, tmpErr) && nvmRegs.size() == 21) {
+        outInfo.fclkdiv = nvmRegs[0x00];
+        outInfo.fprot   = nvmRegs[0x04];
+        outInfo.eclkdiv = nvmRegs[0x10];
+        outInfo.eprot   = nvmRegs[0x14];
+    }
+    if (configureWriteClock && spec.writeClkDiv != 0) {
+        if ((outInfo.fclkdiv & 0x80) == 0) SblWriteRegisterByte_Locked(chan, proto, ecuId, 0x0100, spec.writeClkDiv);
+        if (outInfo.fprot != 0xFF)          SblWriteRegisterByte_Locked(chan, proto, ecuId, 0x0104, 0xFF);
+        if ((outInfo.eclkdiv & 0x80) == 0) SblWriteRegisterByte_Locked(chan, proto, ecuId, 0x0110, spec.writeClkDiv);
+        if (outInfo.eprot != 0xFF)          SblWriteRegisterByte_Locked(chan, proto, ecuId, 0x0114, 0xFF);
+        nvmRegs.clear();
+        if (SblReadChunk_Locked(chan, proto, ecuId, 0x02, 0x00, 0x0100, 21, nvmRegs, tmpErr) && nvmRegs.size() == 21) {
+            outInfo.fclkdiv = nvmRegs[0x00];
+            outInfo.fprot   = nvmRegs[0x04];
+            outInfo.eclkdiv = nvmRegs[0x10];
+            outInfo.eprot   = nvmRegs[0x14];
+        }
+    }
+
+    // Step E: Resolve MCU profile from silicon PartID
+    std::string autoChip;
+    if (!ResolveChipFromSiliconPartId(outInfo.partId, spec.key, autoChip) || !GetSblChipProfile(autoChip, outInfo.chip)) {
+        char pb[16]; sprintf(pb, "0x%04X", outInfo.partId);
+        outErr = "Canlı SBL bulundu ancak silikon MCU PartID tanınmadı: " + std::string(pb);
+        return false;
+    }
+
+    // Step F: Recover hardware part number from PBL tail without resetting ECU
+    outInfo.hwNo.clear();
+    if (!outInfo.chip.flashRegions.empty()) {
+        const SblMemRegion& lastReg = outInfo.chip.flashRegions.back();
+        uint8_t lastPage = (uint8_t)(lastReg.pageStart + lastReg.pageCount - 1);
+        std::vector<uint8_t> pblTail;
+        if (SblReadChunk_Locked(chan, proto, ecuId, 0x00, lastPage, 0xBE00, 512, pblTail, tmpErr) && pblTail.size() == 512) {
+            outInfo.hwNo = ExtractBcdHwFromPblTail(pblTail, ecuId);
+        }
+    }
+    if (outInfo.hwNo.empty() && spec.key == "dim" && !outInfo.chip.eepromRegions.empty() && outInfo.chip.eepromTotalSize >= 2048) {
+        std::vector<uint8_t> tag6;
+        uint16_t tagAddr = (uint16_t)(outInfo.chip.eepromRegions[0].addrStart + 0x07E0U);
+        if (SblReadChunk_Locked(chan, proto, ecuId, 0x01, outInfo.chip.eepromRegions[0].pageStart, tagAddr, 6, tag6, tmpErr) && tag6.size() == 6) {
+            char hb[16];
+            sprintf(hb, "%02X%02X%02X%02X%02X%02X", tag6[0], tag6[1], tag6[2], tag6[3], tag6[4], tag6[5]);
+            std::string cand(hb);
+            if (cand != "FFFFFFFFFFFF" && cand != "000000000000") outInfo.hwNo = cand;
+        }
+    }
+
+    bool hwMatched = !outInfo.hwNo.empty() && LookupSblHwProfile(spec.key, outInfo.hwNo, outInfo.hwProfile);
+    if (hwMatched) {
+        bool partMatched = false;
+        for (size_t i = 0; i < outInfo.hwProfile.expectedPartIds.size(); i++) {
+            if (outInfo.hwProfile.expectedPartIds[i] == outInfo.partId) { partMatched = true; break; }
+        }
+        if (!partMatched) {
+            char pb[16]; sprintf(pb, "0x%04X", outInfo.partId);
+            outErr = "Canlı SBL kurtarma PartID uyuşmazlığı: " + std::string(pb) + " (HW=" + outInfo.hwNo + ").";
+            return false;
+        }
+        GetSblChipProfile(outInfo.hwProfile.chipName, outInfo.chip);
+        if (configureWriteClock && (spec.readOnlyTarget || !outInfo.hwProfile.allowWrite)) {
+            outErr = "READ_ONLY_HW_PROFILE: Canlı SBL donanımı (" + outInfo.hwNo + ") canlı yazma beyaz listesinde değil.";
+            return false;
+        }
+    } else {
+        if (configureWriteClock) {
+            outErr = "Canlı SBL kurtarma modunda donanım kimliği doğrulanamadı; güvenlik için yalnızca okuma/yedekleme izinlidir.";
+            return false;
+        }
+        if (outInfo.hwNo.empty()) outInfo.hwNo = "RECOVERED_SBL";
+        outInfo.hwProfile = { spec.key, outInfo.hwNo, outInfo.chip.name, { outInfo.partId }, false };
+        outInfo.chip.allowFlashWrite = false;
+    }
+
+    UpdateSblJobHwFields(outInfo);
+    AppendSblJobLog("[SBL-KURTARMA] ECU RAM'inde aktif SBL oturumu tespit edildi — sıfırlamadan devralındı (HW=" +
+                    outInfo.hwNo + " · MCU=" + outInfo.chip.name + ")!", progEndPct, "SBL Kurtarıldı");
+    (void)progStartPct;
+
+    if (configureWriteClock) {
+        if (!isFlashWrite) {
+            if (outInfo.eprot != 0xFF || (outInfo.eclkdiv & 0x80) == 0 ||
+                (outInfo.eclkdiv & 0x3F) < 0x10 || (outInfo.eclkdiv & 0x3F) > 0x2F) {
+                char eb[128];
+                sprintf(eb, "Güvensiz EEPROM yazma yapılandırması (EPROT=0x%02X, ECLKDIV=0x%02X); yazma iptal edildi.",
+                        outInfo.eprot, outInfo.eclkdiv);
+                outErr = eb;
+                return false;
+            }
+        } else {
+            if ((outInfo.fprot != 0xFF && outInfo.fprot != 0xC7) || (outInfo.fclkdiv & 0x80) == 0 ||
+                (outInfo.fclkdiv & 0x3F) < 0x10 || (outInfo.fclkdiv & 0x3F) > 0x2F) {
+                char eb[128];
+                sprintf(eb, "Güvensiz Flash yazma yapılandırması (FPROT=0x%02X, FCLKDIV=0x%02X); yazma iptal edildi.",
+                        outInfo.fprot, outInfo.fclkdiv);
+                outErr = eb;
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 static bool SblSessionOpen_Locked(const SblEcuTargetSpec& spec,
                                   const std::vector<uint8_t>& pinBytes,
                                   bool configureWriteClock,
@@ -7234,7 +7882,10 @@ static bool SblSessionOpen_Locked(const SblEcuTargetSpec& spec,
     }
 
     std::vector<std::pair<uint16_t, std::vector<uint8_t>>> sblRecords;
-    if (!LoadAndVerifySblHexFile(spec.sblRelPath, spec.sblSha256, sblRecords, outInfo.sblSha256, outErr)) {
+    std::string activeSblPath = spec.sblRelPath;
+    std::string activeSblSha = spec.sblSha256;
+    bool activeUseUploadCks = spec.useUploadCks;
+    if (!LoadAndVerifySblHexFile(activeSblPath, activeSblSha, sblRecords, outInfo.sblSha256, outErr)) {
         return false;
     }
 
@@ -7251,42 +7902,70 @@ static bool SblSessionOpen_Locked(const SblEcuTargetSpec& spec,
     DrainRxBufferOnChannel_Locked(chan);
     if (!TxPblSblDiag_Locked(chan, proto, hwReq) ||
         !WaitPblSblFrameOnChan_Locked(chan, [ecuId](uint32_t, const uint8_t* d){ return d[0] == ecuId && d[1] == 0x8E; }, rsp, rspCid, 2000, seenSummary)) {
-        outErr = spec.displayName + " PBL donanım numarası (0x88 -> 0x8E) yanıt vermedi" + (seenSummary.empty() ? "." : (" [" + seenSummary + "]."));
+        // Anti-brick recovery: check if ECU is still running an active RAM-SBL session
+        if (TryReattachLiveHcs12Sbl_Locked(spec, chan, proto, configureWriteClock, isFlashWrite,
+                                           cleanupGuard, outInfo, progStartPct, progEndPct, outErr)) {
+            return true;
+        }
+        if (outErr.empty()) {
+            outErr = spec.displayName + " PBL donanım numarası (0x88 -> 0x8E) yanıt vermedi" + (seenSummary.empty() ? "." : (" [" + seenSummary + "]."));
+        }
         return false;
     }
     char hwBuf[16];
     sprintf(hwBuf, "%02X%02X%02X%02X%02X%02X", rsp[2], rsp[3], rsp[4], rsp[5], rsp[6], rsp[7]);
     outInfo.hwNo = hwBuf;
-    if (!LookupSblHwProfile(spec.key, outInfo.hwNo, outInfo.hwProfile)) {
-        outErr = "Desteklenmeyen " + spec.displayName + " donanım numarası (" + outInfo.hwNo + "). Güvenlik beyaz listesinde yok.";
-        return false;
+    bool hwMatched = LookupSblHwProfile(spec.key, outInfo.hwNo, outInfo.hwProfile);
+    if (configureWriteClock) {
+        if (spec.readOnlyTarget || !hwMatched || !outInfo.hwProfile.allowWrite) {
+            outErr = "READ_ONLY_HW_PROFILE: Donanım (" + outInfo.hwNo + ") canlı yazma beyaz listesinde değil; PIN açılmadan çıkılıyor.";
+            return false;
+        }
+        if (!GetSblChipProfile(outInfo.hwProfile.chipName, outInfo.chip)) {
+            outErr = "Tanımsız MCU profili: " + outInfo.hwProfile.chipName;
+            return false;
+        }
+    } else if (hwMatched) {
+        if (!GetSblChipProfile(outInfo.hwProfile.chipName, outInfo.chip)) {
+            outErr = "Tanımsız MCU profili: " + outInfo.hwProfile.chipName;
+            return false;
+        }
+        if (!outInfo.hwProfile.sblRelPathOverride.empty() && outInfo.hwProfile.sblRelPathOverride != activeSblPath) {
+            activeSblPath = outInfo.hwProfile.sblRelPathOverride;
+            activeSblSha = outInfo.hwProfile.sblSha256Override;
+            sblRecords.clear();
+            if (!LoadAndVerifySblHexFile(activeSblPath, activeSblSha, sblRecords, outInfo.sblSha256, outErr)) {
+                return false;
+            }
+            AppendSblJobLog("[SBL-OTO] Donanım " + outInfo.hwNo + " için uyumlu 9S12 SBL seçildi: " + outInfo.chip.name, progStartPct + 4, "SBL Seçimi");
+        }
+        if (outInfo.hwProfile.overrideUploadCks) {
+            activeUseUploadCks = outInfo.hwProfile.uploadCksOverrideVal;
+        }
+    } else {
+        AppendSblJobLog("[ID-RO] Liste dışı donanım HW=" + outInfo.hwNo + " · salt-okunur modda silikon PartID ile tespit edilecek.", progStartPct + 4, "Read-Only Tespit");
     }
-    if (!GetSblChipProfile(outInfo.hwProfile.chipName, outInfo.chip)) {
-        outErr = "Tanımsız MCU profili: " + outInfo.hwProfile.chipName;
-        return false;
-    }
-    if (configureWriteClock && !outInfo.hwProfile.allowWrite) {
-        outErr = "READ_ONLY_HW_PROFILE: Donanım (" + outInfo.hwNo + " · " + outInfo.chip.name + ") henüz canlı yazma için doğrulanmadı; PIN açılmadan çıkılıyor.";
-        return false;
-    }
-    AppendSblJobLog("[ID] HW=" + outInfo.hwNo + " · MCU=" + outInfo.chip.name, progStartPct + 5, "PBL Kimlik");
+    AppendSblJobLog("[ID] HW=" + outInfo.hwNo + (hwMatched ? (" · MCU=" + outInfo.chip.name) : " · MCU=PartID bekleniyor"), progStartPct + 5, "PBL Kimlik");
 
     if (spec.needsPin) {
-        if (pinBytes.size() != 6) {
-            outErr = "SECURITY_ACCESS_DENIED: CEM 0x50 için 6-byte (12 hex) PIN gereklidir.";
-            return false;
-        }
-        AppendSblJobLog("[PIN] CEM 0x50 PBL PIN doğrulanıyor (0xBE -> 0xB9)...", progStartPct + 6, "PIN Doğrulama");
-        uint8_t pinReq[8] = { ecuId, 0xBE, pinBytes[0], pinBytes[1], pinBytes[2], pinBytes[3], pinBytes[4], pinBytes[5] };
-        DrainRxBufferOnChannel_Locked(chan);
-        if (!TxPblSblDiag_Locked(chan, proto, pinReq) ||
-            !WaitPblSblFrameOnChan_Locked(chan, [ecuId](uint32_t, const uint8_t* d){ return d[0] == ecuId && d[1] == 0xB9; }, rsp, rspCid, 2000, seenSummary)) {
-            outErr = "ECU PBL PIN doğrulama yanıtı alınamadı (0xBE -> 0xB9)" + (seenSummary.empty() ? "." : (" [" + seenSummary + "]."));
-            return false;
-        }
-        if (rsp[2] != 0x00) {
-            outErr = "SECURITY_ACCESS_DENIED: CEM 0x50 PIN kodunu reddetti (0xB9 != 0x00).";
-            return false;
+        bool allowTryWithoutPin = (spec.key == "cem_hs_early" && !configureWriteClock && pinBytes.empty());
+        if (!allowTryWithoutPin) {
+            if (pinBytes.size() != 6) {
+                outErr = "SECURITY_ACCESS_DENIED: CEM 0x50 için 6-byte (12 hex) PIN gereklidir.";
+                return false;
+            }
+            AppendSblJobLog("[PIN] CEM 0x50 PBL PIN doğrulanıyor (0xBE -> 0xB9)...", progStartPct + 6, "PIN Doğrulama");
+            uint8_t pinReq[8] = { ecuId, 0xBE, pinBytes[0], pinBytes[1], pinBytes[2], pinBytes[3], pinBytes[4], pinBytes[5] };
+            DrainRxBufferOnChannel_Locked(chan);
+            if (!TxPblSblDiag_Locked(chan, proto, pinReq) ||
+                !WaitPblSblFrameOnChan_Locked(chan, [ecuId](uint32_t, const uint8_t* d){ return d[0] == ecuId && d[1] == 0xB9; }, rsp, rspCid, 2000, seenSummary)) {
+                outErr = "ECU PBL PIN doğrulama yanıtı alınamadı (0xBE -> 0xB9)" + (seenSummary.empty() ? "." : (" [" + seenSummary + "]."));
+                return false;
+            }
+            if (rsp[2] != 0x00) {
+                outErr = "SECURITY_ACCESS_DENIED: CEM 0x50 PIN kodunu reddetti (0xB9 != 0x00).";
+                return false;
+            }
         }
     }
 
@@ -7294,7 +7973,9 @@ static bool SblSessionOpen_Locked(const SblEcuTargetSpec& spec,
     DrainRxBufferOnChannel_Locked(chan);
     if (!TxPblSblDiag_Locked(chan, proto, pblStartReq) ||
         !WaitPblSblFrameOnChan_Locked(chan, [ecuId](uint32_t, const uint8_t* d){ return d[0] == ecuId && d[1] == 0xC6; }, rsp, rspCid, 2000, seenSummary)) {
-        outErr = spec.displayName + " PBL başlatılamadı (0xC0 -> 0xC6).";
+        outErr = (spec.key == "cem_hs_early" && pinBytes.empty())
+            ? "Early CEM 0x50 PBL PIN olmadan başlatılamadı (0xC0 -> 0xC6). Lütfen 6-byte CEM PIN girip tekrar deneyin."
+            : (spec.displayName + " PBL başlatılamadı (0xC0 -> 0xC6).");
         return false;
     }
 
@@ -7331,7 +8012,7 @@ static bool SblSessionOpen_Locked(const SblEcuTargetSpec& spec,
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(6));
         }
-        if (spec.useUploadCks) {
+        if (activeUseUploadCks) {
             DrainRxBufferOnChannel_Locked(chan);
             uint16_t endAddr = (uint16_t)((recAddr + recData.size()) & 0xFFFFU);
             uint8_t ecuCks = 0;
@@ -7362,14 +8043,28 @@ static bool SblSessionOpen_Locked(const SblEcuTargetSpec& spec,
     outInfo.memsiz0 = rsp[5];
     outInfo.memsiz1 = rsp[6];
 
-    bool partMatched = false;
-    for (size_t i = 0; i < outInfo.hwProfile.expectedPartIds.size(); i++) {
-        if (outInfo.hwProfile.expectedPartIds[i] == outInfo.partId) { partMatched = true; break; }
-    }
-    if (!partMatched) {
-        char pb[16]; sprintf(pb, "0x%04X", outInfo.partId);
-        outErr = "Beklenmeyen MCU PartID: " + std::string(pb) + " (HW=" + outInfo.hwNo + ").";
-        return false;
+    if (hwMatched) {
+        bool partMatched = false;
+        for (size_t i = 0; i < outInfo.hwProfile.expectedPartIds.size(); i++) {
+            if (outInfo.hwProfile.expectedPartIds[i] == outInfo.partId) { partMatched = true; break; }
+        }
+        if (!partMatched) {
+            char pb[16]; sprintf(pb, "0x%04X", outInfo.partId);
+            outErr = "Beklenmeyen MCU PartID: " + std::string(pb) + " (HW=" + outInfo.hwNo + ").";
+            return false;
+        }
+    } else {
+        std::string autoChip;
+        if (!ResolveChipFromSiliconPartId(outInfo.partId, spec.key, autoChip) || !GetSblChipProfile(autoChip, outInfo.chip)) {
+            char pb[16]; sprintf(pb, "0x%04X", outInfo.partId);
+            outErr = "Tanınmayan silikon MCU PartID: " + std::string(pb) + " (HW=" + outInfo.hwNo + ").";
+            return false;
+        }
+        outInfo.hwProfile = { spec.key, outInfo.hwNo, autoChip, { outInfo.partId }, false };
+        outInfo.chip.allowFlashWrite = false;
+        char ab[128];
+        sprintf(ab, "[SBL-OTO] Silikon PartID=0x%04X -> %s (Salt-Okunur)", outInfo.partId, autoChip.c_str());
+        AppendSblJobLog(ab, progEndPct - 2, "MCU Otomatik Tespit");
     }
 
     uint8_t clkVal = configureWriteClock ? spec.writeClkDiv : 0x00;
@@ -8515,7 +9210,12 @@ static bool SblExecuteWrite_Locked(const SblEcuTargetSpec& spec,
     outErrCode.clear();
     outResultJson = "null";
 
-    if (spec.key == "ecm_hs") {
+    if (spec.readOnlyTarget) {
+        outErrCode = "READ_ONLY_TARGET";
+        outErr = "READ_ONLY_TARGET: Bu hedef (" + spec.displayName + ") yalnızca salt-okunur moddadır; yazma kilitlidir.";
+        return false;
+    }
+    if (spec.isMpc562) {
         return EcmExecuteWrite_Locked(spec, memKind, uploadedData, fileName, allowUnmeasuredVoltage,
                                       fastRefRelPath, outResultJson, outErrCode, outErr);
     }
@@ -8859,9 +9559,9 @@ static bool SblExecuteWrite_Locked(const SblEcuTargetSpec& spec,
                 return false;
             }
             if (rsp[2] != 0x00) {
-                char eb[256];
-                snprintf(eb, sizeof(eb), "Sektör silme hatası (0xF8 page=0x%02X @0x%04X): kod 0x%02X.", sec.pageNum, sec.addr, rsp[2]);
-                stageErr = eb;
+                char eb[128];
+                snprintf(eb, sizeof(eb), "Sektör silme hatası (0xF8 page=0x%02X @0x%04X): ", sec.pageNum, sec.addr);
+                stageErr = std::string(eb) + FormatHcs12SblRetcode(rsp[2]) + ".";
                 return false;
             }
 
@@ -8882,9 +9582,9 @@ static bool SblExecuteWrite_Locked(const SblEcuTargetSpec& spec,
                     return false;
                 }
                 if (rsp[2] != 0x00) {
-                    char eb[256];
-                    snprintf(eb, sizeof(eb), "Kelime yazma hatası (0xDA page=0x%02X @0x%04X): kod 0x%02X.", sec.pageNum, wordAddr, rsp[2]);
-                    stageErr = eb;
+                    char eb[128];
+                    snprintf(eb, sizeof(eb), "Kelime yazma hatası (0xDA page=0x%02X @0x%04X): ", sec.pageNum, wordAddr);
+                    stageErr = std::string(eb) + FormatHcs12SblRetcode(rsp[2]) + ".";
                     return false;
                 }
                 outWordsWritten++;
@@ -9034,12 +9734,41 @@ static bool StartSblProbeJob(const std::string& targetKey, const std::vector<uin
                 MultiBusSblCleanupGuard guard(chan, proto, spec.ecuId);
                 SblOpenSessionInfo info;
                 uint8_t activeEcuId = spec.ecuId;
-                bool openOk = (spec.key == "ecm_hs")
+                bool openOk = spec.isMpc562
                     ? EcmSblSessionOpen_Locked(spec, guard, info, activeEcuId, 10, 85, err)
                     : SblSessionOpen_Locked(spec, pinBytes, false, false, guard, info, 10, 85, err);
                 std::string ecmCfiSummary, ecmRegionSummary, ecmLiveCksStr;
+                std::string fsecHex, resetVecHex, initRmHex, initEeHex;
                 uint8_t ecmDrvMode = 0;
-                if (openOk && spec.key == "ecm_hs") {
+                if (openOk && !spec.isMpc562) {
+                    std::vector<uint8_t> regSnap, tailSnap;
+                    std::string snapErr;
+                    if (SblReadChunk_Locked(chan, proto, activeEcuId, 0x02, 0x00, 0x0010, 32, regSnap, snapErr) && regSnap.size() >= 4) {
+                        char bRm[8], bEe[8];
+                        sprintf(bRm, "0x%02X", regSnap[0]);
+                        sprintf(bEe, "0x%02X", regSnap[2]);
+                        initRmHex = bRm;
+                        initEeHex = bEe;
+                    }
+                    uint8_t lastPage = (info.chip.name.find("9S12X") != std::string::npos) ? 0xFF : 0x3F;
+                    if (SblReadChunk_Locked(chan, proto, activeEcuId, 0x00, lastPage, 0xBF00, 256, tailSnap, snapErr) && tailSnap.size() == 256) {
+                        char bFs[8], bRv[12];
+                        sprintf(bFs, "0x%02X", tailSnap[0x0F]);
+                        uint16_t rv = (uint16_t)(((uint16_t)tailSnap[0xFE] << 8) | tailSnap[0xFF]);
+                        sprintf(bRv, "0x%04X", rv);
+                        fsecHex = bFs;
+                        resetVecHex = bRv;
+                    }
+                    if (!fsecHex.empty() || !initRmHex.empty()) {
+                        AppendSblJobLog("[SİLİKON-REG] FSEC=" + (fsecHex.empty() ? "--" : fsecHex) +
+                                        " · ResetVec=" + (resetVecHex.empty() ? "--" : resetVecHex) +
+                                        " · INITRM=" + (initRmHex.empty() ? "--" : initRmHex) +
+                                        " · INITEE=" + (initEeHex.empty() ? "--" : initEeHex) +
+                                        " · Yazma=" + (info.hwProfile.allowWrite ? "ACIK" : "READ-ONLY"),
+                                        89, "Silikon Register");
+                    }
+                }
+                if (openOk && spec.isMpc562) {
                     EcmCfiGeometry geo;
                     std::string cfiErr;
                     if (EcmQueryCfiAndGeometry_Locked(chan, proto, activeEcuId, geo, cfiErr) && geo.valid) {
@@ -9086,7 +9815,12 @@ static bool StartSblProbeJob(const std::string& targetKey, const std::vector<uin
                        << "\",\"eepromSize\":" << info.chip.eepromTotalSize
                        << ",\"flashSize\":" << info.chip.flashTotalSize
                        << ",\"allowFlashWrite\":" << (info.chip.allowFlashWrite ? "true" : "false")
-                       << ",\"sblSha256\":\"" << info.sblSha256
+                       << ",\"allowWrite\":" << (info.hwProfile.allowWrite ? "true" : "false")
+                       << ",\"fsecHex\":\"" << EscapeJson(fsecHex)
+                       << "\",\"resetVectorHex\":\"" << EscapeJson(resetVecHex)
+                       << "\",\"initRmHex\":\"" << EscapeJson(initRmHex)
+                       << "\",\"initEeHex\":\"" << EscapeJson(initEeHex)
+                       << "\",\"sblSha256\":\"" << info.sblSha256
                        << "\",\"ecmCfi\":\"" << EscapeJson(ecmCfiSummary)
                        << "\",\"ecmRegions\":\"" << EscapeJson(ecmRegionSummary)
                        << "\",\"ecmDrvMode\":" << (unsigned)ecmDrvMode
@@ -9120,9 +9854,9 @@ static bool StartSblReadJob(const std::string& targetKey, const std::string& mem
         outErr = "Geçersiz ECU hedefi: " + targetKey;
         return false;
     }
-    if (targetKey == "ecm_hs") {
+    if (spec.isMpc562) {
         if (memKind == "eeprom") {
-            outErr = "ECM (EDC16C34) için OBD üzerinden 95640 EEPROM okuma desteklenmez; 'Tam Flash (2.0 MB)' veya 'Hızlı Kalibrasyon (256 KB)' seçin.";
+            outErr = "ECM (MPC562) için OBD üzerinden EEPROM okuma desteklenmez; 'Tam Flash (2.0 MB)' veya 'Hızlı Kalibrasyon (256 KB)' seçin.";
             return false;
         }
         if (memKind != "flash" && memKind != "cal" && memKind != "all") {
@@ -9169,7 +9903,7 @@ static bool StartSblReadJob(const std::string& targetKey, const std::string& mem
                     unsigned long proto = spec.useMsCan ? g_vci.msProtocol : g_vci.hsProtocol;
                     MultiBusSblCleanupGuard guard(chan, proto, spec.ecuId);
                     SblOpenSessionInfo info;
-                    if (spec.key == "ecm_hs") {
+                    if (spec.isMpc562) {
                         uint8_t activeEcuId = spec.ecuId;
                         if (EcmSblSessionOpen_Locked(spec, guard, info, activeEcuId, 5, 22, err)) {
                             std::string effKind = (memKind == "cal") ? "cal" : "flash";
@@ -9214,7 +9948,7 @@ static bool StartSblReadJob(const std::string& targetKey, const std::string& mem
                                 sprintf(bNid, "0x%02X", activeEcuId);
                                 std::string swLabel = !ei.appSw.empty() ? ei.appSw : (!ei.bootSw.empty() ? ei.bootSw : "");
                                 std::ostringstream ss;
-                                ss << "{\"success\":true,\"target\":\"ecm_hs\""
+                                ss << "{\"success\":true,\"target\":\"" << EscapeJson(spec.key) << "\""
                                    << ",\"activeEcuId\":\"" << bNid
                                    << "\",\"memKind\":\"" << effKind
                                    << "\",\"hwNo\":\"" << info.hwNo
@@ -9350,7 +10084,11 @@ static bool StartSblWriteJob(const std::string& targetKey, const std::string& me
         outErr = "Geçersiz ECU hedefi: " + targetKey;
         return false;
     }
-    if (targetKey == "ecm_hs") {
+    if (spec.readOnlyTarget) {
+        outErr = "READ_ONLY_TARGET: Bu hedef (" + spec.displayName + ") yalnızca salt-okunur moddadır; yazma kilitlidir.";
+        return false;
+    }
+    if (spec.isMpc562) {
         if (memKind != "flash" && memKind != "cal") {
             outErr = "ECM (EDC16C34) OBD yazma için bellek türü 'flash' (2.0 MB) veya 'cal' (256 KB) olmalıdır.";
             return false;
@@ -10093,37 +10831,69 @@ static int RunOfflineSelfTests() {
         chk(blocked && allowed && jcOk && cc[0] == 0x8C, "P1 CarConfig checksum, HW lock & 6-mode JC (Byte 35)");
     }
 
-    // Test 5: Embedded RAM-SBL payload verification (all 4 targets: cem_hs, cem_ls, dim, ecm_hs)
+    // Test 5: Embedded RAM-SBL payload verification (all 9 SBLs, 9 chips, 8 targets, PartID auto-detect)
     {
-        const char* hcTargets[3] = { "cem_hs", "cem_ls", "dim" };
-        for (int ti = 0; ti < 3; ti++) {
-            SblEcuTargetSpec sp;
-            bool spOk = GetSblTargetSpec(hcTargets[ti], sp);
-            std::vector<std::pair<uint16_t, std::vector<uint8_t>>> recs;
+        const struct { const char* path; const char* sha; bool is32; } allSbls[9] = {
+            { "tools\\cem_sbl_dumper\\sbl\\SBL_HC12S9X_CAN4_1400.hex", "17FA3FEEB404DB403B0D4E8DA32C6BA3D4FAC9904D0534A43D2400E276D51A14", false },
+            { "tools\\cem_sbl_dumper\\sbl\\SBL_HC12S9X_CAN0_1400.hex", "4FA6515CEDBF6D245255EAE185F50CE245FD4841D381BDF1CAEB1A6E6D34F256", false },
+            { "tools\\cem_sbl_dumper\\sbl\\SBL_HC12S_CAN0_3000.hex",   "977516DAA73CAB4DC84394A1798F564752C67E2E4A0CDE5E022CB14C81B61EDB", false },
+            { "tools\\cem_sbl_dumper\\sbl\\SBL_HC12S_CAN4_1400.hex",   "E16D4B9AED02567F8006B003B8407642F9C0613DDED4D6F57856095177697824", false },
+            { "tools\\cem_sbl_dumper\\sbl\\SBL_HC12S_CAN0_1400.hex",   "E0CA2E6976E20605E31AB8DD184074397406D76BA3689C47A89CDF6AA52E9706", false },
+            { "tools\\cem_sbl_dumper\\sbl\\SBL_HC12S_CAN4_3000.hex",   "2F42E984C4C4A4478CD7231495B784A1656FE30D795C42ACFC75CA7BFC6297B5", false },
+            { "tools\\cem_sbl_dumper\\sbl\\SBL_HC12S9X_CAN0_3000.hex", "F4D0919FB6346B0898DE3D545F3239F03A36C57ED34011C2FB4BA2E1333FDAFB", false },
+            { "tools\\cem_sbl_dumper\\sbl\\SBL_HC12S9X_CAN4_3000.hex", "25280A35492CE20C2D087BFB715AF95D3E46B04EB3583267BCA95CC2DCE3C8AE", false },
+            { "sbl_rw\\SBL_MPC562_EDC16_RW_7FC000.hex",                "158837B27742AB96E4E49972B01C209449FC72A504CEE7FDC7338717E76ADBC8", true  }
+        };
+        int passSbls = 0;
+        for (int ti = 0; ti < 9; ti++) {
             std::string sha, err;
-            bool hexOk = spOk && LoadAndVerifySblHexFile(sp.sblRelPath, sp.sblSha256, recs, sha, err);
-            chk(hexOk && !recs.empty() && sha == sp.sblSha256,
-                std::string("Embedded SBL verify [") + hcTargets[ti] + "] " + (hexOk ? sha.substr(0, 16) : err));
+            bool ok = false;
+            if (!allSbls[ti].is32) {
+                std::vector<std::pair<uint16_t, std::vector<uint8_t>>> recs;
+                ok = LoadAndVerifySblHexFile(allSbls[ti].path, allSbls[ti].sha, recs, sha, err) && !recs.empty();
+            } else {
+                std::vector<std::pair<uint32_t, std::vector<uint8_t>>> recs32;
+                ok = LoadAndVerifySblHexFile32(allSbls[ti].path, allSbls[ti].sha, 0x007FC000U, 0x007FFBFFU, recs32, sha, err) && !recs32.empty();
+            }
+            if (ok) passSbls++;
         }
-        SblEcuTargetSpec ecmSp;
-        bool ecmSpOk = GetSblTargetSpec("ecm_hs", ecmSp);
-        std::vector<std::pair<uint32_t, std::vector<uint8_t>>> ecmRecs;
-        std::string ecmSha, ecmErr;
-        bool ecmHexOk = ecmSpOk && LoadAndVerifySblHexFile32(ecmSp.sblRelPath, ecmSp.sblSha256, 0x007FC000U, 0x007FFBFFU, ecmRecs, ecmSha, ecmErr);
-        chk(ecmHexOk && !ecmRecs.empty() && ecmSha == ecmSp.sblSha256,
-            std::string("Embedded SBL verify [ecm_hs] ") + (ecmHexOk ? ecmSha.substr(0, 16) : ecmErr));
+        chk(passSbls == 9, "All 9 embedded RAM-SBL payloads verified (8 HCS12/X + 1 MPC562)");
 
-        SblChipProfile cpX256, cpX384, cpHz256, cpDg128;
-        SblHwProfile hwDim, hwCemHs, hwCemLs, hwEcm;
-        bool profOk = GetSblChipProfile("MC9S12XDT256", cpX256) && cpX256.flashTotalSize == 262144 && cpX256.allowFlashWrite &&
-                      GetSblChipProfile("MC9S12XDT384", cpX384) && cpX384.flashTotalSize == 393216 && !cpX384.allowFlashWrite &&
-                      GetSblChipProfile("MC9S12HZ256", cpHz256) && cpHz256.flashTotalSize == 262144 && cpHz256.allowFlashWrite &&
-                      GetSblChipProfile("MC9S12DG128B", cpDg128) && cpDg128.flashTotalSize == 131072 && !cpDg128.allowFlashWrite &&
+        SblChipProfile cpX256, cpX384, cpHz256, cpDg128, cpDt256, cpDg256, cpD64, cpMpcGen, cpMpc34;
+        bool chipsOk = GetSblChipProfile("MC9S12XDT256", cpX256) && cpX256.flashTotalSize == 262144 && cpX256.allowFlashWrite &&
+                       GetSblChipProfile("MC9S12XDT384", cpX384) && cpX384.flashTotalSize == 393216 && !cpX384.allowFlashWrite &&
+                       GetSblChipProfile("MC9S12HZ256", cpHz256) && cpHz256.flashTotalSize == 262144 && cpHz256.allowFlashWrite &&
+                       GetSblChipProfile("MC9S12DG128B", cpDg128) && cpDg128.flashTotalSize == 131072 && !cpDg128.allowFlashWrite &&
+                       GetSblChipProfile("MC9S12DT256", cpDt256) && cpDt256.flashTotalSize == 262144 && !cpDt256.allowFlashWrite &&
+                       GetSblChipProfile("MC9S12DG256", cpDg256) && cpDg256.flashTotalSize == 262144 && !cpDg256.allowFlashWrite &&
+                       GetSblChipProfile("MC9S12D64", cpD64) && cpD64.flashTotalSize == 65536 && !cpD64.allowFlashWrite &&
+                       GetSblChipProfile("MPC562_EDC16C34", cpMpc34) && cpMpc34.flashTotalSize == 2097152 && cpMpc34.allowFlashWrite &&
+                       GetSblChipProfile("MPC562_GENERIC_2MB", cpMpcGen) && cpMpcGen.flashTotalSize == 2097152 && !cpMpcGen.allowFlashWrite;
+
+        const char* tgtList[8] = { "dim", "cem_hs", "cem_ls", "cem_hs_early", "cem_ls_early", "trm_ls", "ecm_hs", "ecm_p2_ro" };
+        bool tgtsOk = true;
+        for (int i = 0; i < 8; i++) {
+            SblEcuTargetSpec sp;
+            if (!GetSblTargetSpec(tgtList[i], sp)) { tgtsOk = false; break; }
+            if (i >= 3 && i != 6 && !sp.readOnlyTarget) { tgtsOk = false; break; }
+        }
+        SblHwProfile hwDim, hwCemHs, hwCemLs, hwEcm, hwEarly, hwTrm, hwP2Ecm;
+        bool profOk = chipsOk && tgtsOk &&
                       LookupSblHwProfile("dim", "000031296236", hwDim) &&
                       LookupSblHwProfile("cem_hs", "000031254749", hwCemHs) &&
                       LookupSblHwProfile("cem_ls", "000031254749", hwCemLs) &&
-                      LookupSblHwProfile("ecm_hs", "000031211076", hwEcm);
-        chk(profOk, "SBL chip layouts & HW profile lookups (CEM/CEML/DIM/ECM)");
+                      LookupSblHwProfile("ecm_hs", "000031211076", hwEcm) &&
+                      LookupSblHwProfile("cem_hs", "000030765015", hwEarly) && !hwEarly.allowWrite && hwEarly.overrideUploadCks && !hwEarly.uploadCksOverrideVal &&
+                      LookupSblHwProfile("trm_ls", "000008698475", hwTrm) && hwTrm.chipName == "MC9S12D64" && !hwTrm.allowWrite &&
+                      LookupSblHwProfile("ecm_p2_ro", "000030788459", hwP2Ecm) && hwP2Ecm.chipName == "MPC562_GENERIC_2MB" && !hwP2Ecm.allowWrite;
+        std::string c1, c2, c3, c4, c5, c6;
+        bool autoOk = ResolveChipFromSiliconPartId(0xC001, "cem_hs", c1) && c1 == "MC9S12XDT256" &&
+                      ResolveChipFromSiliconPartId(0xC411, "cem_ls", c2) && c2 == "MC9S12XDT384" &&
+                      ResolveChipFromSiliconPartId(0x1403, "dim", c3) && c3 == "MC9S12HZ256" &&
+                      ResolveChipFromSiliconPartId(0x0100, "dim", c4) && c4 == "MC9S12DG128B" &&
+                      ResolveChipFromSiliconPartId(0x0201, "trm_ls", c5) && c5 == "MC9S12D64" &&
+                      ResolveChipFromSiliconPartId(0x0033, "cem_ls_early", c6) && c6 == "MC9S12DG256";
+        chk(profOk && autoOk, "Multi-platform SBL layouts (9 chips, 8 targets, Early P1, TRM, P2 MPC562, PartID auto-detect)");
     }
 
     // Test 6: Synthetic PlanSblDiffWrite safety checks (PBL protection, FSEC lock, DG128B block, DIM 4B EEPROM diff)
@@ -10657,6 +11427,74 @@ static int RunOfflineSelfTests() {
         chk(vinOk, "Offline ISO 3779 VIN decoder resolves synthetic 2008 V50 D4164T");
     }
 
+
+    // Test 15: Tab 6 Vehicle-Aware Auto-Filter, ISO 3779 year fix, SBL retcode decoder, PBL tail BCD & P1/P2 CEM table
+    {
+        std::string m, p, et, f;
+        int cyl = 0, yr06 = 0, yr10 = 0;
+        bool epb = false, dpf = false, awd = false, bms = false;
+        DecodeVolvoVinInfo("YV1MS684962123456", m, p, et, f, cyl, epb, dpf, awd, bms, yr06);
+        bool iso06Ok = (yr06 == 2006 && p == "P1");
+        DecodeVolvoVinInfo("YV1MW7652A2123456", m, p, et, f, cyl, epb, dpf, awd, bms, yr10);
+        bool iso10Ok = (yr10 == 2010 && p == "P1");
+        chk(iso06Ok && iso10Ok, "ISO 3779 DecodeVolvoVinInfo accurately decodes 2001-2009 ('1'-'9') and 2010+ ('A'-)");
+
+        auto vecEq = [](const std::vector<std::string>& a, const std::vector<std::string>& b) {
+            return a == b;
+        };
+        SblVehicleFilterContext c1;
+        c1.platform = "P1"; c1.year = 2010; c1.fuel = "Diesel"; c1.engineInfo = "D4164T 1.6D"; c1.hasDualMsCan = true; c1.trmState = 0;
+        bool t1 = vecEq(ComputeCompatibleSblTargets(c1), { "dim", "cem_hs", "cem_ls", "ecm_hs" });
+        SblVehicleFilterContext c2;
+        c2.platform = "P1"; c2.year = 2006; c2.fuel = "Diesel"; c2.engineInfo = "D4204T 2.0D SID803"; c2.hasDualMsCan = true; c2.trmState = 1;
+        bool t2 = vecEq(ComputeCompatibleSblTargets(c2), { "dim", "cem_hs_early", "cem_ls_early", "trm_ls" });
+        SblVehicleFilterContext c3;
+        c3.platform = "P1"; c3.year = 2007; c3.fuel = "Petrol"; c3.engineInfo = "B5254T3 T5 ME9.0"; c3.cemHw = "000030765015"; c3.hasDualMsCan = false;
+        bool t3 = vecEq(ComputeCompatibleSblTargets(c3), { "cem_hs_early", "ecm_p2_ro" });
+        SblVehicleFilterContext c4;
+        c4.platform = "P2"; c4.year = 2007; c4.fuel = "Diesel"; c4.engineInfo = "D5244T4 2.4 D5"; c4.hasDualMsCan = true; c4.trmState = 0;
+        bool t4 = vecEq(ComputeCompatibleSblTargets(c4), { "dim", "ecm_p2_ro" });
+        SblVehicleFilterContext c5;
+        c5.platform = "P1"; c5.year = 2012; c5.fuel = "Diesel"; c5.engineInfo = "D5204T5 D3"; c5.pjb0x4f = true; c5.hasDualMsCan = false;
+        bool t5 = ComputeCompatibleSblTargets(c5).empty();
+        SblVehicleFilterContext c6;
+        c6.platform = "P3"; c6.year = 2014; c6.fuel = "Diesel"; c6.engineInfo = "D5244T15"; c6.hasDualMsCan = true;
+        bool t6 = ComputeCompatibleSblTargets(c6).empty();
+        chk(t1 && t2 && t3 && t4 && t5 && t6,
+            "Tab 6 ComputeCompatibleSblTargets filters P1 late/early, SID803, T5, P2 D5, PJB 0x4F, TRM & P3");
+
+        bool retcodesOk =
+            FormatHcs12SblRetcode(0x01).find("ODD_ADDR") != std::string::npos &&
+            FormatHcs12SblRetcode(0x02).find("NOT_BLANK") != std::string::npos &&
+            FormatHcs12SblRetcode(0x03).find("PVIOL") != std::string::npos &&
+            FormatHcs12SblRetcode(0x04).find("ACCERR") != std::string::npos &&
+            FormatHcs12SblRetcode(0x05).find("ALIGN_ERR") != std::string::npos &&
+            FormatHcs12SblRetcode(0x06).find("CBEIF_BUSY") != std::string::npos &&
+            FormatHcs12SblRetcode(0x0A).find("INVALID_PPAGE") != std::string::npos &&
+            FormatHcs12SblRetcode(0x0B).find("INVALID_EPAGE") != std::string::npos;
+
+        std::vector<uint8_t> synCemTail(512, 0xFF);
+        const uint8_t bcdCem[6] = { 0x00, 0x00, 0x31, 0x25, 0x47, 0x49 };
+        memcpy(&synCemTail[0x00B2], bcdCem, 6);
+        std::vector<uint8_t> synDimTail(512, 0xFF);
+        const uint8_t bcdDim[6] = { 0x00, 0x00, 0x31, 0x29, 0x62, 0x36 };
+        memcpy(&synDimTail[0x00EC], bcdDim, 6);
+        bool tailOk = (ExtractBcdHwFromPblTail(synCemTail, 0x50) == "000031254749") &&
+                      (ExtractBcdHwFromPblTail(synDimTail, 0x51) == "000031296236");
+
+        KnownCemPartInfo kp1, kp2, kp3;
+        SblHwProfile earlyProf;
+        bool cemMetaOk =
+            LookupKnownCemPartInfo("000031296881", kp1) && std::string(kp1.platform) == "P1" && kp1.shuffle == 3 && !kp1.earlyP1_9s12 &&
+            LookupKnownCemPartInfo("30728356", kp2) && std::string(kp2.platform) == "P2" && kp2.shuffle == 1 &&
+            LookupKnownCemPartInfo("000030765015", kp3) && std::string(kp3.platform) == "P1" && kp3.shuffle == 0 && kp3.earlyP1_9s12 &&
+            LookupSblHwProfile("cem_hs", "000030765471", earlyProf) && earlyProf.chipName == "MC9S12DT256" &&
+            !earlyProf.allowWrite && earlyProf.overrideUploadCks && !earlyProf.uploadCksOverrideVal;
+
+        chk(retcodesOk && tailOk && cemMetaOk,
+            "HCS12/X SBL retcode decoder, synthetic PBL tail BCD recovery & verified P1/P2 CEM part table");
+    }
+
     std::cout << (failures == 0 ? "ALL_SELFTESTS_PASSED\n" : "SELFTEST_FAILURES_DETECTED\n");
     return (failures == 0) ? 0 : 1;
 }
@@ -10845,11 +11683,12 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
             snapVin = g_car.vin;
         }
 
-        bool snapHasMs = false, snapHasK = false, snapKeepAlive = false, snapP2Relay = false, snapRoSession = false;
+        bool snapHasMs = false, snapMsMuxed = false, snapHasK = false, snapKeepAlive = false, snapP2Relay = false, snapRoSession = false;
         std::string snapRoReason;
         {
             std::lock_guard<std::mutex> vlk(g_vciMutex);
             snapHasMs = g_vci.hasMsCan;
+            snapMsMuxed = g_vci.msCanMuxed;
             snapHasK = g_vci.hasKLine;
             snapKeepAlive = g_vci.keepAliveActive;
             snapP2Relay = g_vci.p2RelayActive;
@@ -10862,6 +11701,7 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
         ss << "{\"success\":" << (ok ? "true" : "false")
            << ",\"voltage\":" << std::fixed << std::setprecision(1) << volt
            << ",\"hasMsCan\":" << (snapHasMs ? "true" : "false")
+           << ",\"msCanMuxed\":" << (snapMsMuxed ? "true" : "false")
            << ",\"hasKLine\":" << (snapHasK ? "true" : "false")
            << ",\"keepAliveActive\":" << (snapKeepAlive ? "true" : "false")
            << ",\"p2RelayActive\":" << (snapP2Relay ? "true" : "false")
@@ -10961,7 +11801,8 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
                     { "PSM", 0x2E, true },
                     { "KVM", 0x57, true },
                     { "IAM", 0x72, true }, { "IAM", 0x64, true },
-                    { "AUD", 0x6D, true }
+                    { "AUD", 0x6D, true },
+                    { "TRM", 0x23, true }
                 };
                 auto parseD2WordDtcs = [&](const char* modName, const std::vector<uint8_t>& resp, uint8_t subFn) {
                     size_t dtcOff = (resp.size() >= 3 && resp[2] == subFn) ? 3 : 2;
@@ -11749,25 +12590,131 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
             int cylinders, year;
             bool hasEPB, hasDPF, hasAWD, hasBMS;
             DecodeVolvoVinInfo(vin, model, platform, engineType, fuel, cylinders, hasEPB, hasDPF, hasAWD, hasBMS, year);
+            std::string engineCode;
+            DecodedVinInfo vFull = DecodeVolvoVin(vin);
+            if (vFull.matched) {
+                if (!vFull.modelYear.empty()) {
+                    int parsedYr = std::atoi(vFull.modelYear.c_str());
+                    if (parsedYr >= 1998 && parsedYr <= 2030) year = parsedYr;
+                }
+                for (size_t i = 0; i < vFull.engines.size(); i++) {
+                    if (i) engineCode += "/";
+                    engineCode += vFull.engines[i];
+                }
+            }
             {
                 std::lock_guard<std::mutex> lock(g_carMutex);
                 g_car.activePlatform = platform;
             }
 
+            // Lightweight read-only D2 presence probe for accurate Tab 6 SBL target filtering
+            bool hasMsCan = false, msCanMuxed = false, pjb0x4f = false;
+            std::string cemHw, ecmHw;
+            int cemState = -1, ecmState = -1, dimState = -1, trmState = -1;
+            {
+                std::lock_guard<std::mutex> vlk(g_vciMutex);
+                hasMsCan = g_vci.hasMsCan;
+                msCanMuxed = g_vci.msCanMuxed;
+                pjb0x4f = (g_vci.readOnlyReason == "PJB_0x4F_MS_CAN");
+                if (g_vci.isConnected && !g_vci.isSimulator && g_vci.channelHsCan) {
+                    std::vector<uint8_t> rx;
+                    // Probe CEM on HS-CAN (0x50, fallback 0x40)
+                    const uint8_t cemNodes[2] = { 0x50, 0x40 };
+                    for (uint8_t n : cemNodes) {
+                        rx.clear();
+                        if (SendReceiveD2_Locked(false, n, { 0xB9, 0xF0 }, rx, 150) && rx.size() >= 2 && rx[1] == 0xF9) {
+                            cemState = 1;
+                            cemHw = DecodeVolvoBcdPartNumber(rx, 3, 5, 8, 2);
+                            break;
+                        }
+                    }
+                    if (cemState == -1 && pjb0x4f) cemState = 0;
+
+                    // Probe ECM on HS-CAN (0x7A, fallback 0x11)
+                    const uint8_t ecmNodes[2] = { 0x7A, 0x11 };
+                    for (uint8_t n : ecmNodes) {
+                        rx.clear();
+                        if (SendReceiveD2_Locked(false, n, { 0xB9, 0xF0 }, rx, 150) && rx.size() >= 2 && rx[1] == 0xF9) {
+                            ecmState = 1;
+                            ecmHw = DecodeVolvoBcdPartNumber(rx, 3, 5, 8, 2);
+                            break;
+                        }
+                    }
+
+                    // Simultaneous dual-CAN: probe DIM (0x51) and optional TRM (0x23) on MS-CAN
+                    if (hasMsCan && !msCanMuxed) {
+                        rx.clear();
+                        if (SendReceiveD2_Locked(true, 0x51, { 0xB9, 0xF0 }, rx, 140) && rx.size() >= 2 && rx[1] == 0xF9) {
+                            dimState = 1;
+                        }
+                        rx.clear();
+                        bool trmOk = (SendReceiveD2_Locked(true, 0x23, { 0xB9, 0xF0 }, rx, 120) && rx.size() >= 2 && rx[1] == 0xF9);
+                        if (!trmOk) {
+                            rx.clear();
+                            trmOk = (SendReceiveD2_Locked(true, 0x23, { 0xAE, 0x01 }, rx, 120) && rx.size() >= 2 && rx[1] == 0xEE);
+                        }
+                        trmState = trmOk ? 1 : (dimState == 1 ? 0 : -1);
+                    }
+                }
+            }
+
+            SblVehicleFilterContext fctx;
+            fctx.platform = platform;
+            fctx.year = year;
+            fctx.fuel = fuel;
+            fctx.engineInfo = engineCode + " " + engineType + " " + ecmHw;
+            fctx.cemHw = cemHw;
+            fctx.pjb0x4f = pjb0x4f;
+            fctx.hasDualMsCan = (hasMsCan && !msCanMuxed);
+            fctx.dimState = dimState;
+            fctx.trmState = trmState;
+            fctx.cemState = cemState;
+            fctx.ecmState = ecmState;
+            std::vector<std::string> compatible = ComputeCompatibleSblTargets(fctx);
+
+            uint32_t outCemPartNo = 0;
+            int outShuffleOrder = 0;
+            if (!cemHw.empty()) {
+                KnownCemPartInfo kCem;
+                if (LookupKnownCemPartInfo(cemHw, kCem)) {
+                    outCemPartNo = kCem.partNo;
+                    outShuffleOrder = kCem.shuffle;
+                    std::lock_guard<std::mutex> lock(g_carMutex);
+                    g_car.cemPartNumber = kCem.partNo;
+                    g_car.shuffleOrder = kCem.shuffle;
+                    g_car.baudRate = kCem.baud;
+                }
+            }
+
             std::ostringstream ss;
             ss << "{\"success\":true"
-               << ",\"vin\":\"" << vin << "\""
-               << ",\"model\":\"" << model << "\""
-               << ",\"platform\":\"" << platform << "\""
-               << ",\"engineType\":\"" << engineType << "\""
-               << ",\"fuel\":\"" << fuel << "\""
+               << ",\"vin\":\"" << EscapeJson(vin) << "\""
+               << ",\"model\":\"" << EscapeJson(model) << "\""
+               << ",\"platform\":\"" << EscapeJson(platform) << "\""
+               << ",\"engineType\":\"" << EscapeJson(engineType) << "\""
+               << ",\"engineCode\":\"" << EscapeJson(engineCode) << "\""
+               << ",\"fuel\":\"" << EscapeJson(fuel) << "\""
                << ",\"cylinders\":" << cylinders
                << ",\"year\":" << year
                << ",\"hasEPB\":" << (hasEPB ? "true" : "false")
                << ",\"hasDPF\":" << (hasDPF ? "true" : "false")
                << ",\"hasAWD\":" << (hasAWD ? "true" : "false")
                << ",\"hasBMS\":" << (hasBMS ? "true" : "false")
-               << "}";
+               << ",\"cemHw\":\"" << EscapeJson(cemHw) << "\""
+               << ",\"cemPartNumber\":" << outCemPartNo
+               << ",\"shuffleOrder\":" << outShuffleOrder
+               << ",\"ecmHw\":\"" << EscapeJson(ecmHw) << "\""
+               << ",\"hasMsCan\":" << (hasMsCan ? "true" : "false")
+               << ",\"msCanMuxed\":" << (msCanMuxed ? "true" : "false")
+               << ",\"pjb0x4f\":" << (pjb0x4f ? "true" : "false")
+               << ",\"dimPresent\":" << (dimState == 1 ? "true" : "false")
+               << ",\"trmPresent\":" << (trmState == 1 ? "true" : "false")
+               << ",\"compatibleSblTargets\":[";
+            for (size_t i = 0; i < compatible.size(); i++) {
+                if (i) ss << ",";
+                ss << "\"" << EscapeJson(compatible[i]) << "\"";
+            }
+            ss << "]}";
             jsonResp = ss.str();
         }
     }
@@ -12004,7 +12951,8 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
             { "SWM", 0x710, 0x718, false, 0x49, 0x48, false },
             { "ADM", 0x7E2, 0x7EA, false, 0x0B, 0x7B, false },
             { "IAM", 0x727, 0x72F, true,  0x72, 0x64, true  },
-            { "AUD", 0x782, 0x78A, true,  0x6D, 0x00, true  }
+            { "AUD", 0x782, 0x78A, true,  0x6D, 0x00, true  },
+            { "TRM", 0x744, 0x74C, true,  0x23, 0x00, true  }
         };
 
         auto formatIdentBytes = [](const std::vector<uint8_t>& buf, size_t startIdx) -> std::string {
@@ -13052,7 +14000,7 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
         std::vector<uint8_t> pinBytes = ParseHexPinBytes(pinCode);
         SblEcuTargetSpec spec;
         if (!GetSblTargetSpec(targetKey, spec)) {
-            jsonResp = "{\"success\":false,\"error\":\"Geçersiz ECU hedefi (dim / cem_hs / cem_ls / ecm_hs).\"}";
+            jsonResp = "{\"success\":false,\"error\":\"Geçersiz ECU hedefi.\"}";
         } else {
             bool preOk = true;
             {
@@ -13063,7 +14011,7 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
                 } else if (spec.useMsCan && (!g_vci.hasMsCan || g_vci.msCanMuxed || !g_vci.channelMsCan)) {
                     jsonResp = "{\"success\":false,\"error\":\"MS-CAN (125 kbps, Pin 3/11) kanalı bu adaptörde aktif değil.\"}";
                     preOk = false;
-                } else if (spec.needsPin && pinBytes.size() != 6) {
+                } else if (spec.needsPin && spec.key != "cem_hs_early" && pinBytes.size() != 6) {
                     jsonResp = "{\"success\":false,\"errorCode\":\"SECURITY_ACCESS_DENIED\",\"error\":\"CEM 0x50 için geçerli 6-byte (12 hex) PIN kodu girilmelidir.\"}";
                     preOk = false;
                 }
@@ -13082,15 +14030,15 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
     else if (endpoint == "/api/sbl_read") {
         std::string targetKey = GetJsonString(body, "target");
         std::string memKind = GetJsonString(body, "memKind");
-        if (memKind.empty()) memKind = (targetKey == "ecm_hs") ? "flash" : "eeprom";
+        if (memKind.empty()) memKind = (targetKey == "ecm_hs" || targetKey == "ecm_p2_ro") ? "flash" : "eeprom";
         std::string pinCode = GetJsonString(body, "pin");
         std::vector<uint8_t> pinBytes = ParseHexPinBytes(pinCode);
         SblEcuTargetSpec spec;
         if (!GetSblTargetSpec(targetKey, spec)) {
-            jsonResp = "{\"success\":false,\"error\":\"Geçersiz ECU hedefi (dim / cem_hs / cem_ls / ecm_hs).\"}";
-        } else if (targetKey == "ecm_hs" && memKind != "flash" && memKind != "cal" && memKind != "all") {
+            jsonResp = "{\"success\":false,\"error\":\"Geçersiz ECU hedefi.\"}";
+        } else if (spec.isMpc562 && memKind != "flash" && memKind != "cal" && memKind != "all") {
             jsonResp = "{\"success\":false,\"error\":\"ECM için geçersiz bellek türü (flash / cal).\"}";
-        } else if (targetKey != "ecm_hs" && memKind != "eeprom" && memKind != "flash" && memKind != "all") {
+        } else if (!spec.isMpc562 && memKind != "eeprom" && memKind != "flash" && memKind != "all") {
             jsonResp = "{\"success\":false,\"error\":\"Geçersiz bellek türü (eeprom / flash / all).\"}";
         } else {
             bool preOk = true;
@@ -13102,7 +14050,7 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
                 } else if (spec.useMsCan && (!g_vci.hasMsCan || g_vci.msCanMuxed || !g_vci.channelMsCan)) {
                     jsonResp = "{\"success\":false,\"error\":\"MS-CAN (125 kbps, Pin 3/11) kanalı bu adaptörde aktif değil.\"}";
                     preOk = false;
-                } else if (spec.needsPin && pinBytes.size() != 6) {
+                } else if (spec.needsPin && spec.key != "cem_hs_early" && pinBytes.size() != 6) {
                     jsonResp = "{\"success\":false,\"errorCode\":\"SECURITY_ACCESS_DENIED\",\"error\":\"CEM 0x50 için geçerli 6-byte (12 hex) PIN kodu girilmelidir.\"}";
                     preOk = false;
                 }
@@ -13133,10 +14081,12 @@ void HandleApiRequest(SOCKET sock, const std::string& endpoint, const std::strin
         std::vector<uint8_t> uploadedData;
         SblEcuTargetSpec spec;
         if (!GetSblTargetSpec(targetKey, spec)) {
-            jsonResp = "{\"success\":false,\"error\":\"Geçersiz ECU hedefi (dim / cem_hs / cem_ls / ecm_hs).\"}";
-        } else if (targetKey == "ecm_hs" && memKind != "flash" && memKind != "cal") {
+            jsonResp = "{\"success\":false,\"error\":\"Geçersiz ECU hedefi.\"}";
+        } else if (spec.readOnlyTarget) {
+            jsonResp = "{\"success\":false,\"readOnly\":true,\"errorCode\":\"READ_ONLY_TARGET\",\"error\":\"READ_ONLY_TARGET: Bu hedef yalnızca salt-okunur yedekleme (Probe / Read) için etkindir; yazma kilitlidir.\"}";
+        } else if (spec.isMpc562 && memKind != "flash" && memKind != "cal") {
             jsonResp = "{\"success\":false,\"error\":\"ECM yazma için bellek türü 'flash' (2.0 MB) veya 'cal' (256 KB) olmalıdır.\"}";
-        } else if (targetKey != "ecm_hs" && memKind != "eeprom" && memKind != "flash") {
+        } else if (!spec.isMpc562 && memKind != "eeprom" && memKind != "flash") {
             jsonResp = "{\"success\":false,\"error\":\"Yazma için bellek türü 'eeprom' veya 'flash' olmalıdır.\"}";
         } else if (dataB64.size() > 3200000U) {
             jsonResp = "{\"success\":false,\"error\":\"Base64 veri boyutu izin verilen sınırı (3.2 MB) aşıyor.\"}";
@@ -13908,7 +14858,7 @@ int main(int argc, char* argv[]) {
     }
     SetConsoleCtrlHandler(ConsoleExitHandler, TRUE);
     std::cout << "=================================================================\n";
-    std::cout << "  Volvo PassThru CEM v2.30.05 · Full 6-Tab Open Source (GPL-3.0) \n";
+    std::cout << "  Volvo PassThru CEM v2.30.06 · Full 6-Tab Open Source (GPL-3.0) \n";
     std::cout << "  by Kaan Yıldırım · https://kaanyildirim.com/\n";
     std::cout << "  GitHub: https://github.com/AyemKaan/volvo-passthru-cem\n";
     std::cout << "  Dual-Bus HS/MS-CAN (Pin 3/11) + K-Line + D2-on-CAN + RAM-SBL   \n";

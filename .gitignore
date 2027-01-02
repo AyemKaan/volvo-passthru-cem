@@ -6,6 +6,7 @@
 *.ilk
 *.exp
 *.lib
+*.zip
 
 # Local backups & logs
 backups/

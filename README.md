@@ -1,4 +1,4 @@
-# Volvo PassThru CEM (`v2.30.05`)
+# Volvo PassThru CEM (`v2.30.06`)
 
 <div align="center">
 
@@ -8,7 +8,7 @@
 **Lead Systems Engineer:** [Ayem Kaan Yildirim — Automotive Systems & Energy Storage Engineer](https://kaanyildirim.com/)  
 **Zero Enterprise Runtime Overhead (`127.0.0.1:8090`) · Dual-Bus HS-CAN + MS-CAN · Volvo D2-on-CAN, ISO-TP & RAM-SBL (`CEM` / `CEML` / `DIM` / `ECM`)**
 
-[![Release](https://img.shields.io/badge/Release-v2.30.05-blue.svg)](#-quick-start)
+[![Release](https://img.shields.io/badge/Release-v2.30.06-blue.svg)](#-quick-start)
 [![Language](https://img.shields.io/badge/Languages-15%20(EN%20%7C%20TR%20%7C%20DE%20%7C%20NL%20%7C%20FR%20%7C%20ES%20%7C%20IT%20%7C%20SV%20%7C%20PL%20%7C%20PT%20%7C%20ZH%20%7C%20RU%20%7C%20JA%20%7C%20KO%20%7C%20AR)-blueviolet.svg)](#-quick-start)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011%20(32%2F64--bit)-lightgrey.svg)](#-platform--hardware-compatibility-matrix)
 [![Recommended VCI](https://img.shields.io/badge/Recommended%20VCI-Teensy%204.0%20Dual--CAN%20J2534-0284c7.svg)](https://github.com/AyemKaan/teensy4-dual-can-j2534)
@@ -205,14 +205,14 @@ flowchart TD
 
 ## 6. Full 6-Tab Open Source Release (`GNU GPL-3.0`)
 
-Starting with **`v2.30.00`**, this repository is licensed under **GNU GPL v3.0** ([LICENSE](LICENSE)) and publishes the **complete, unencrypted source code for all 6 tabs**—including the live P1 `CarConfig` Sector-0 writer and the full multi-ECU `RAM-SBL` read/differential-write C++ engine with all 4 embedded SBL payloads:
+Starting with **`v2.30.00`**, this repository is licensed under **GNU GPL v3.0** ([LICENSE](LICENSE)) and publishes the **complete, unencrypted source code for all 6 tabs**—including the live P1 `CarConfig` Sector-0 writer and the full multi-ECU `RAM-SBL` read/differential-write C++ engine with all 9 embedded SBL payloads:
 
-| Component | Included in Git Source | Included in [GitHub Release ZIP](https://github.com/AyemKaan/volvo-passthru-cem/releases/tag/v2.30.05) |
+| Component | Included in Git Source | Included in [GitHub Release ZIP](https://github.com/AyemKaan/volvo-passthru-cem/releases/tag/v2.30.06) |
 | :--- | :---: | :---: |
 | **Tabs 1–5 C++ Engine** (`volvo_diag_server.cpp`: J2534 Dual-Bus, D2/ISO-TP/UDS, DTC lookup, Live Telemetry & CSV, Service Reference, ECU ID/Terminal, Factory CEM `CarConfig` read, 6-mode `JC`, dry-run & live Sector-0 writer) | ✅ Open Source (GPL-3.0) | ✅ |
 | **Unencrypted 6-Tab Web UI** (`index.html`, no obfuscation) | ✅ Open Source (GPL-3.0) | ✅ Embedded inside `.exe` (`RCDATA 201`) |
 | **Tab 6 Offline Image Workbench** (Hex/ASCII viewer, backup diff, image import, P1/EDC16 checksum validator) | ✅ Open Source (GPL-3.0) | ✅ |
-| **Tab 6 Live RAM-SBL ECU Read/Write Engine & 4 Embedded SBL Payloads** (`volvo_sbl_embedded.generated.h`: `CEM 0x50`, `CEML 0x40`, `DIM 0x51`, `ECM 0x11` `EDC16C34`) | ✅ Open Source (GPL-3.0) | ✅ |
+| **Tab 6 Live RAM-SBL ECU Read/Write Engine & 9 Embedded SBL Payloads** (`volvo_sbl_embedded.generated.h`: `8` HCS12/HCS12X + `1` MPC562 across `8` ECU targets: `DIM`, `CEM`, `CEML`, Early P1 `CEM`/`CEML`, `TRM`, `ECM EDC16C34`, P2 `ECM MPC562` Read-Only) | ✅ Open Source (GPL-3.0) | ✅ |
 | **Tab 5 Optional Teensy 4.x `CEM PIN Recovery (VC1)` Serial Bridge & Firmware Generator** ([`tools/cem_pin_cracker/`](tools/cem_pin_cracker/README.md)) | ✅ Open Source (GPL-3.0) | Source repo only |
 | **Tab 7 Universal P1 Dynamic Feature Patcher** (Individual & modular permanent mods for `CEM` / `CEML` / `DIM` / `ECM`) | 🚧 Coming Soon | 🚧 Coming Soon |
 | **Personal Vehicle Backups, Firmware Dumps, VINs & PINs** | ❌ Never included | ❌ Never included |
@@ -229,7 +229,7 @@ Run `volvo_diag_server.exe` directly — `index.html` is embedded inside the exe
 
 ## 7. Quick Start
 
-1. Download **`Volvo_PassThru_CEM_v2.30.05.zip`** from **[Releases](https://github.com/AyemKaan/volvo-passthru-cem/releases)** (3-file portable ZIP: `volvo_diag_server.exe`, `README.md`, `LICENSE`) or build directly from source using `build_server.bat`.
+1. Download **`Volvo_PassThru_CEM_v2.30.06.zip`** from **[Releases](https://github.com/AyemKaan/volvo-passthru-cem/releases)** (3-file portable ZIP: `volvo_diag_server.exe`, `README.md`, `LICENSE`) or build directly from source using `build_server.bat`.
 2. Install your Windows **32-bit SAE J2534 PassThru** driver—for **100% guaranteed HS-CAN + MS-CAN compatibility**, use **[Teensy 4.0 Dual-CAN J2534](https://github.com/AyemKaan/teensy4-dual-can-j2534)**—and connect the adapter between PC USB and the vehicle OBD-II port.
 3. Switch ignition to **Position II** (engine OFF; maintain steady battery voltage `>= 12.2V` when performing ECU operations).
 4. Launch **`volvo_diag_server.exe`** and open **`http://127.0.0.1:8090`** in any modern browser.
@@ -240,7 +240,7 @@ Run `volvo_diag_server.exe` directly — `index.html` is embedded inside the exe
 > Because this is an independent open-source (`GNU GPL-3.0`) Windows release pending **SignPath Foundation** EV code signing, Chrome may show *"Uncommon download"* or Windows SmartScreen may show *"Windows protected your PC"*. After verifying integrity below, click **More info → Run anyway** (never disable antivirus software).
 > - **Verify SHA-256 checksum (PowerShell):**
 >   ```powershell
->   Get-FileHash .\Volvo_PassThru_CEM_v2.30.05.zip -Algorithm SHA256
+>   Get-FileHash .\Volvo_PassThru_CEM_v2.30.06.zip -Algorithm SHA256
 >   Get-FileHash .\volvo_diag_server.exe -Algorithm SHA256
 >   ```
 >   Compare against the checksums in the [latest release notes](https://github.com/AyemKaan/volvo-passthru-cem/releases/latest) or `SHA256SUMS.txt`.
@@ -262,8 +262,16 @@ Run `volvo_diag_server.exe` directly — `index.html` is embedded inside the exe
   - **[volvo-p1-ecu-communication-architecture](https://github.com/AyemKaan/volvo-p1-ecu-communication-architecture)** — Complete Volvo P1 (`C30 / S40 / V50 / C70`) multi-ECU working architecture reference (Dual-MCU `CEM 0x50` / `CEML 0x40`, `250 kbps` Inter-MCU CAN, `Volcano` 116-route gateway, `36` LIN frames, `BCM ↔ CEM ↔ ECM / DIM`, and `ICM / IAM / AUD MOST` fiber-optic ring — English & Turkish).
 - **License:** Copyright (C) 2026 [Kaan Yıldırım](https://kaanyildirim.com/) — Licensed under the **GNU General Public License v3.0 (GPL-3.0)** (`SPDX-License-Identifier: GPL-3.0-or-later`). See [LICENSE](LICENSE).
 - **Mandatory Attribution Notice (GNU GPL-3.0 Section 7(b)):** Any copy, fork, redistribution, or derivative work must visibly retain **`Kaan Yıldırım`**, **`https://kaanyildirim.com/`**, and **`https://github.com/AyemKaan/volvo-passthru-cem`** in source headers, documentation, exported reports, console banners, and interactive user interfaces (*Appropriate Legal Notices*). Removing attribution or closing the source terminates license rights. See [NOTICE](NOTICE).
-- **Third-Party Open-Source RAM-SBL Attribution:** The embedded HCS12 RAM-resident SBL Intel HEX payloads (`SBL_HC12S9X_CAN4_1400.hex`, `SBL_HC12S9X_CAN0_1400.hex`, and `SBL_HC12S_CAN0_3000.hex`) are sourced from **[Alain94W/VolvoSBLUploaderTool](https://github.com/Alain94W/VolvoSBLUploaderTool)** (GNU GPL-3.0). `SBL_MPC562_EDC16_RW_7FC000.hex` is original open-source work by Kaan Yıldırım (GNU GPL-3.0).
+- **Third-Party Open-Source RAM-SBL Attribution:** All 8 embedded HCS12/HCS12X RAM-resident SBL Intel HEX payloads (`SBL_HC12S*.hex`) are sourced from **[Alain94W/VolvoSBLUploaderTool](https://github.com/Alain94W/VolvoSBLUploaderTool)** (GNU GPL-3.0). `SBL_MPC562_EDC16_RW_7FC000.hex` is original open-source work by Kaan Yıldırım (GNU GPL-3.0).
 - **Trademark & Non-Affiliation:** Independent open-source project; not affiliated with, sponsored by, or endorsed by Volvo Car Corporation. "Volvo" and vehicle model names are trademarks of their respective owners, used solely for compatibility identification.
+
+---
+
+### `v2.30.06` Multi-Platform RAM-SBL (9 SBLs / 8 Targets), Vehicle-Aware Auto-Filter & Live SBL Recovery
+- **9 Embedded RAM-SBL Payloads & 8 Multi-Platform Targets:** Added all 8 GPL-3.0 HCS12/HCS12X SBL payloads (`Alain94W/VolvoSBLUploaderTool`) alongside `SBL_MPC562_EDC16_RW_7FC000.hex`, expanding Tab 6 to 8 targets (`dim`, `cem_hs`, `cem_ls`, `cem_hs_early`, `cem_ls_early`, `trm_ls`, `ecm_hs`, `ecm_p2_ro`) and 9 MCU chip profiles with Read-Only safety locks on unverified/early profiles.
+- **Tab 6 Vehicle-Aware Target Auto-Filter:** Added the **🎯 Car Only** toggle (`#sblAutoFilterChk`) that dynamically removes incompatible ECU targets based on connected platform (`P1`/`P2`/`P3`), ISO 3779 model year (fixed `2001–2009` `'1'..'9'` decoding), engine code, live `CEM` HW number, `PJB 0x4F` read-only lock, `TRM 0x23` presence, and simultaneous dual-CAN capability (`msCanMuxed`).
+- **Live RAM-SBL Anti-Brick Recovery & Silicon Diagnostics:** Automatically re-attaches to an already-running HCS12/HCS12X RAM-SBL session without resetting the ECU (`0xB4`/`0xCC`, `PARTID` @ `0x001A`, PBL tail BCD HW recovery), decodes exact SBL flash/EEPROM firmware error codes (`ODD_ADDR`, `NOT_BLANK`, `PVIOL`, `ACCERR`, `ALIGN_ERR`, `CBEIF_BUSY`, `INVALID_PPAGE`/`EPAGE`), reads live silicon registers (`INITRM`/`INITEE`, `FSEC`, `ResetVec`) during Probe, and adds verified P1/P2 CEM part-number & PIN shuffle metadata (`31296881`, `30728356`, `08690719..722`, `30728906`, `30765471`).
+- **Tab 5 `.txt` CarConfig Report Export & 15-Language Parity:** Added `Export Report (.txt)` with SHA-256, checksums, diffs, hex dump, and decoded parameters, plus full 15-language parity (`198/198` keys across all 15 languages).
 
 ---
 
